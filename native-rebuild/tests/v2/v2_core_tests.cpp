@@ -177,9 +177,38 @@ void VerifyStuckIconExtract(bool stopRequested) {
     Expect(WaitFlag(g_iconDelayLeft, 2000), "stuck icon worker leaves the test hook");
 }
 
+void VerifyBoundedIconWorkers() {
+    g_iconDelayRelease.store(false);
+    g_iconDelayEntered.store(false);
+    g_iconDelayLeft.store(false);
+    lume::platform::windows::SetOrganizerIconExtractDelayForTest(HangOrganizerIconExtract);
+    struct Reset {
+        ~Reset() {
+            g_iconDelayRelease.store(true);
+            lume::platform::windows::SetOrganizerIconExtractDelayForTest(nullptr);
+        }
+    } reset;
+    lume::platform::windows::OrganizerIconExtractor extractor(L"", 400);
+    std::atomic_bool cancelled{false};
+    const auto started = std::chrono::steady_clock::now();
+    for (int i = 0; i < 6; ++i) {
+        const auto icon = extractor.Read(L"C:\\lume-stuck-icon-test.exe", cancelled);
+        Expect(!icon, "a blocked icon read returns nothing");
+    }
+    Expect(g_iconDelayEntered.load(), "blocked icon reads reach the one worker");
+    Expect(extractor.WorkerThreadsStarted() == 1, "stuck icon reads share one worker");
+    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - started).count();
+    Expect(elapsed >= 1800, "blocked icon reads keep waiting on the one worker");
+    g_iconDelayRelease.store(true);
+    Expect(WaitFlag(g_iconDelayLeft, 2000), "bounded icon worker leaves the test hook");
+    Expect(extractor.Stop(), "stop joins the idle icon worker");
+}
+
 void TestStuckIconExtract() {
     VerifyStuckIconExtract(false);
     VerifyStuckIconExtract(true);
+    VerifyBoundedIconWorkers();
 }
 }  // namespace
 

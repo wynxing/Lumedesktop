@@ -5,13 +5,14 @@
 #include <string>
 
 namespace lume::platform::windows {
-// Grants foreground and launches the target on a short-lived thread.
-// OpenShellTarget must not run on the manager's UI thread.
+// Launches the target off the UI thread. At most four opens stay in flight;
+// another call returns false and does not create a thread.
 bool OpenOrganizerTarget(const std::wstring&);
 
-// Extracts icons on a worker with a timeout and keeps a small LRU of the results.
-// Stop() does not join a stuck Shell extension. The executable argument is
-// accepted and ignored. ActiveHosts() is always 0.
+// One reusable worker extracts icons with a timeout and keeps a small LRU.
+// Stop() joins that worker if it exits within 100 ms. A Shell/WIC stall does
+// not start a second worker. The executable argument is ignored.
+// ActiveHosts() is always 0.
 class OrganizerIconExtractor final {
 public:
     explicit OrganizerIconExtractor(std::wstring executable={},unsigned timeoutMs=2500);
@@ -22,6 +23,8 @@ public:
     // False retains observable cleanup ownership; it never means "released".
     bool Stop();
     unsigned ProcessId()const;
+    // Threads this extractor has created. A stuck Read does not increase it.
+    unsigned WorkerThreadsStarted()const;
     static unsigned ActiveHosts();
     static unsigned PendingCleanup();
 private:

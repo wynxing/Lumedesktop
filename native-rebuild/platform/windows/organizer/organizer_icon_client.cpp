@@ -40,22 +40,6 @@ template<class T> struct Com {
 struct Icon { HICON value = nullptr; ~Icon() { if (value) DestroyIcon(value); } };
 struct Bitmap { HBITMAP value = nullptr; ~Bitmap() { if (value) DeleteObject(value); } };
 
-struct Sta {
-    bool owned = false;
-    bool ok = false;
-    Sta() {
-        const HRESULT hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-        if (hr == RPC_E_CHANGED_MODE) ok = true;
-        else if (SUCCEEDED(hr)) { owned = true; ok = true; }
-    }
-    ~Sta() { if (owned) CoUninitialize(); }
-};
-
-bool EnsureSta() {
-    thread_local Sta sta;
-    return sta.ok;
-}
-
 bool LocalPath(const std::wstring& path) {
     return path.size() >= 3 && path.size() < MaxPath &&
         ((path[0] >= L'A' && path[0] <= L'Z') || (path[0] >= L'a' && path[0] <= L'z')) &&
@@ -241,6 +225,8 @@ std::shared_ptr<const WidgetBitmap> BitmapFrom(const Message& message) {
 }
 using ExtractDelayFn = void (*)();
 std::atomic<ExtractDelayFn> extractDelay{nullptr};
+std::atomic<int> openInFlight{0};
+constexpr int kMaxOpenInFlight = 4;
 
 struct ExtractTask {
     std::mutex mutex;
@@ -250,21 +236,81 @@ struct ExtractTask {
     std::shared_ptr<const WidgetBitmap> bitmap;
 };
 
-void RunExtract(const std::shared_ptr<ExtractTask>& task) {
-    try {
-        if (const auto delay = extractDelay.load(std::memory_order_acquire)) delay();
-        if (!task->abandon.load(std::memory_order_acquire) && task->message &&
-            EnsureSta() && Extract(*task->message)) {
-            auto bitmap = BitmapFrom(*task->message);
-            std::lock_guard<std::mutex> lock(task->mutex);
-            if (!task->abandon.load(std::memory_order_relaxed)) task->bitmap = std::move(bitmap);
-            task->done = true;
-            return;
-        }
-    } catch (...) {}
+void FinishTask(const std::shared_ptr<ExtractTask>& task, std::shared_ptr<const WidgetBitmap> bitmap) {
     std::lock_guard<std::mutex> lock(task->mutex);
+    if (bitmap && !task->abandon.load(std::memory_order_relaxed)) task->bitmap = std::move(bitmap);
     task->done = true;
 }
+
+struct WorkerLifetime {
+    std::mutex mutex;
+    std::condition_variable cv;
+    bool stopped = false;
+    bool inFlight = false;
+    bool exited = false;
+    bool started = false;
+    bool handedOff = false;
+    bool comOk = false;
+    unsigned threadsStarted = 0;
+    std::thread thread;
+    std::shared_ptr<ExtractTask> job;
+
+    ~WorkerLifetime() {
+        if (!thread.joinable()) return;
+        if (thread.get_id() == std::this_thread::get_id()) thread.detach();
+        else thread.join();
+    }
+
+    void ThreadMain() {
+        bool owned = false;
+        try {
+            const HRESULT hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+            owned = SUCCEEDED(hr);
+            comOk = owned;
+            for (;;) {
+                std::shared_ptr<ExtractTask> task;
+                {
+                    std::unique_lock<std::mutex> lock(mutex);
+                    cv.wait(lock, [&] { return stopped || static_cast<bool>(job); });
+                    if (stopped) {
+                        if (job) {
+                            job->abandon.store(true, std::memory_order_release);
+                            FinishTask(job, {});
+                            job.reset();
+                        }
+                        break;
+                    }
+                    task = std::move(job);
+                    inFlight = true;
+                }
+                std::shared_ptr<const WidgetBitmap> bitmap;
+                try {
+                    if (const auto delay = extractDelay.load(std::memory_order_acquire)) delay();
+                    if (task && !task->abandon.load(std::memory_order_acquire) && task->message &&
+                        comOk && Extract(*task->message)) {
+                        bitmap = BitmapFrom(*task->message);
+                    }
+                } catch (...) {
+                    bitmap.reset();
+                }
+                if (task) FinishTask(task, std::move(bitmap));
+                {
+                    std::lock_guard<std::mutex> lock(mutex);
+                    inFlight = false;
+                    cv.notify_all();
+                    if (stopped) break;
+                }
+            }
+        } catch (...) {}
+        if (owned) CoUninitialize();
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            inFlight = false;
+            exited = true;
+            cv.notify_all();
+        }
+    }
+};
 
 }  // namespace
 
@@ -274,37 +320,58 @@ void SetOrganizerIconExtractDelayForTest(void (*delay)()) {
 
 bool OpenOrganizerTarget(const std::wstring& target) {
     if (target.empty() || target.size() >= MaxPath) return false;
+    // ShellExecuteEx returns before a usable process id exists, so the
+    // foreground grant stays process-wide. Launches themselves are capped.
+    const int previous = openInFlight.fetch_add(1, std::memory_order_acq_rel);
+    if (previous >= kMaxOpenInFlight) {
+        openInFlight.fetch_sub(1, std::memory_order_acq_rel);
+        return false;
+    }
     AllowSetForegroundWindow(ASFW_ANY);
     try {
         std::thread([copy = target] {
+            struct Release {
+                ~Release() { openInFlight.fetch_sub(1, std::memory_order_acq_rel); }
+            } release;
             try { OpenShellTarget(copy.c_str()); }
             catch (...) {}
         }).detach();
     } catch (...) {
+        openInFlight.fetch_sub(1, std::memory_order_acq_rel);
         return false;
     }
     return true;
 }
 
 struct OrganizerIconExtractor::Impl {
-    explicit Impl(std::wstring, unsigned timeoutMs) : timeoutMs_(timeoutMs) {}
+    explicit Impl(std::wstring, unsigned timeoutMs)
+        : timeoutMs_(timeoutMs), life_(std::make_shared<WorkerLifetime>()) {}
+    std::shared_ptr<WorkerLifetime> Life() const {
+        std::lock_guard<std::mutex> lock(gate_);
+        return life_;
+    }
     unsigned timeoutMs_;
-    std::mutex mutex_;
-    std::condition_variable cv_;
-    bool stopped_ = false;
+    mutable std::mutex gate_;
+    std::shared_ptr<WorkerLifetime> life_;
 };
 
 OrganizerIconExtractor::OrganizerIconExtractor(std::wstring executable, unsigned timeoutMs)
     : impl_(std::make_unique<Impl>(std::move(executable), timeoutMs)) {}
-OrganizerIconExtractor::~OrganizerIconExtractor() = default;
+
+OrganizerIconExtractor::~OrganizerIconExtractor() {
+    try { Stop(); } catch (...) {}
+}
 
 std::shared_ptr<const WidgetBitmap> OrganizerIconExtractor::Read(
     const std::wstring& path, const std::atomic_bool& cancelled, unsigned pixelSize) {
     if (cancelled.load() || (!LocalPath(path) && !IsDockShellTarget(path))) return {};
     if (!pixelSize || pixelSize > MaxSide || path.size() >= MaxPath) return {};
+    const unsigned timeoutMs = impl_->timeoutMs_;
+    auto life = impl_->Life();
+    if (!life) return {};
     {
-        std::lock_guard<std::mutex> lock(impl_->mutex_);
-        if (impl_->stopped_) return {};
+        std::lock_guard<std::mutex> lock(life->mutex);
+        if (life->stopped) return {};
     }
     if (auto cached = cache.Find(path, pixelSize)) return cached;
     auto task = std::make_shared<ExtractTask>();
@@ -313,15 +380,24 @@ std::shared_ptr<const WidgetBitmap> OrganizerIconExtractor::Read(
     task->message->pathLength = static_cast<std::uint32_t>(path.size());
     std::copy(path.begin(), path.end(), task->message->path);
     task->message->path[path.size()] = L'\0';
-    try {
-        std::thread([task] { RunExtract(task); }).detach();
-    } catch (...) {
-        return {};
-    }
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(impl_->timeoutMs_);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
     std::shared_ptr<const WidgetBitmap> bitmap;
     try {
-        std::unique_lock<std::mutex> lock(impl_->mutex_);
+        std::unique_lock<std::mutex> lock(life->mutex);
+        if (life->stopped || life->exited) return {};
+        if (!life->started) {
+            life->thread = std::thread([life] { life->ThreadMain(); });
+            life->started = true;
+            life->threadsStarted = 1;
+        }
+        while ((life->inFlight || life->job) && !life->stopped && !life->exited) {
+            if (cancelled.load() || std::chrono::steady_clock::now() >= deadline) return {};
+            life->cv.wait_until(lock, deadline);
+        }
+        if (life->stopped || life->exited || cancelled.load() ||
+            std::chrono::steady_clock::now() >= deadline) return {};
+        life->job = task;
+        life->cv.notify_all();
         while (true) {
             {
                 std::lock_guard<std::mutex> taskLock(task->mutex);
@@ -330,17 +406,13 @@ std::shared_ptr<const WidgetBitmap> OrganizerIconExtractor::Read(
                     break;
                 }
             }
-            if (impl_->stopped_ || cancelled.load()) {
+            if (life->stopped || cancelled.load() || std::chrono::steady_clock::now() >= deadline) {
                 task->abandon.store(true, std::memory_order_release);
                 return {};
             }
-            if (std::chrono::steady_clock::now() >= deadline) {
-                task->abandon.store(true, std::memory_order_release);
-                return {};
-            }
-            impl_->cv_.wait_for(lock, std::chrono::milliseconds(20));
+            life->cv.wait_until(lock, deadline);
         }
-        if (impl_->stopped_ || cancelled.load() || !bitmap) {
+        if (life->stopped || cancelled.load() || !bitmap) {
             task->abandon.store(true, std::memory_order_release);
             return {};
         }
@@ -349,12 +421,12 @@ std::shared_ptr<const WidgetBitmap> OrganizerIconExtractor::Read(
         return {};
     }
     cache.Put(path, pixelSize, bitmap);
-    bool stopped = false;
+    bool discard = false;
     {
-        std::lock_guard<std::mutex> lock(impl_->mutex_);
-        stopped = impl_->stopped_ || cancelled.load();
+        std::lock_guard<std::mutex> lock(life->mutex);
+        discard = life->stopped || cancelled.load();
     }
-    if (stopped) {
+    if (discard) {
         task->abandon.store(true, std::memory_order_release);
         cache.Clear();
         return {};
@@ -363,15 +435,41 @@ std::shared_ptr<const WidgetBitmap> OrganizerIconExtractor::Read(
 }
 
 bool OrganizerIconExtractor::Stop() {
+    auto life = impl_->Life();
+    if (!life) return true;
     {
-        std::lock_guard<std::mutex> lock(impl_->mutex_);
-        impl_->stopped_ = true;
+        std::lock_guard<std::mutex> lock(life->mutex);
+        life->stopped = true;
+        life->cv.notify_all();
     }
-    impl_->cv_.notify_all();
     cache.Clear();
+    std::thread toJoin;
+    {
+        std::unique_lock<std::mutex> lock(life->mutex);
+        if (!life->handedOff) {
+            life->cv.wait_for(lock, std::chrono::milliseconds(100), [&] { return life->exited; });
+            life->handedOff = true;
+            if (life->thread.joinable()) {
+                if (life->exited) toJoin = std::move(life->thread);
+                else life->thread.detach();
+            }
+        }
+    }
+    try {
+        if (toJoin.joinable()) toJoin.join();
+    } catch (...) {
+        if (toJoin.joinable()) toJoin.detach();
+    }
     return true;
 }
+
 unsigned OrganizerIconExtractor::ProcessId() const { return 0; }
+unsigned OrganizerIconExtractor::WorkerThreadsStarted() const {
+    auto life = impl_->Life();
+    if (!life) return 0;
+    std::lock_guard<std::mutex> lock(life->mutex);
+    return life->threadsStarted;
+}
 unsigned OrganizerIconExtractor::ActiveHosts() { return 0; }
 unsigned OrganizerIconExtractor::PendingCleanup() { return 0; }
 
