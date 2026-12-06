@@ -42,6 +42,7 @@ struct MusicContentPorts {
 };
 
 struct MusicSessionOptions {
+    // Empty still starts the in-process host. The path is not launched.
     std::wstring executable;
     std::function<std::unique_ptr<IMusicPlaybackHost>()> createHost;
     std::function<bool()> accountSignedIn;

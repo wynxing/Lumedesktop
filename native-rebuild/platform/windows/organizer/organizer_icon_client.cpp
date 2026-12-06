@@ -1,248 +1,481 @@
 #include "platform/windows/organizer/organizer_icon_client.h"
-#include "platform/windows/organizer/organizer_icons.h"
 #include "platform/windows/organizer/organizer_icon_protocol.h"
 #include "platform/windows/organizer/shell_open.h"
 #include "platform/windows/shell_location.h"
-#include "platform/windows/diagnostics/runtime_log.h"
+#include "platform/windows/windows_settings.h"
+
 #include <windows.h>
 #include <shellapi.h>
+#include <shlobj.h>
+#include <shobjidl.h>
+#include <objbase.h>
+#include <wincodec.h>
+
 #include <algorithm>
-#include <filesystem>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstdint>
+#include <cwchar>
+#include <list>
 #include <mutex>
 #include <string>
 #include <string_view>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace lume::platform::windows {
 namespace {
-std::atomic_uint hosts{0};
-struct Handle {
-    HANDLE value=nullptr;
-    ~Handle(){Reset();}
-    void Reset(HANDLE next=nullptr){if(value)CloseHandle(value);value=next;}
-    HANDLE Release(){const auto result=value;value=nullptr;return result;}
+using organizer_icon_ipc::MaxPath;
+using organizer_icon_ipc::MaxSide;
+using organizer_icon_ipc::Message;
+
+template<class T> struct Com {
+    T* value = nullptr;
+    ~Com() { if (value) value->Release(); }
+    T** Put() { return &value; }
+    T* operator->() const { return value; }
 };
-struct PendingChild {HANDLE process=nullptr,job=nullptr;};
-struct PendingChildren {
-    std::mutex mutex;std::vector<PendingChild> children;
-    ~PendingChildren(){for(const auto child:children){CloseHandle(child.job);CloseHandle(child.process);}}
-    unsigned Reap() {
-        std::lock_guard<std::mutex> lock(mutex);
-        for(auto it=children.begin();it!=children.end();) {
-            if(WaitForSingleObject(it->process,0)==WAIT_OBJECT_0) {
-                CloseHandle(it->job);CloseHandle(it->process);--hosts;it=children.erase(it);
-            } else ++it;
-        }
-        return static_cast<unsigned>(children.size());
-    }
-    void Keep(HANDLE process,HANDLE job) {
-        std::lock_guard<std::mutex> lock(mutex);children.push_back({process,job});
-    }
-};
-PendingChildren pending;
+struct Icon { HICON value = nullptr; ~Icon() { if (value) DestroyIcon(value); } };
+struct Bitmap { HBITMAP value = nullptr; ~Bitmap() { if (value) DeleteObject(value); } };
+
 bool LocalPath(const std::wstring& path) {
-    return path.size()>=3&&path.size()<organizer_icon_ipc::MaxPath&&
-        ((path[0]>=L'A'&&path[0]<=L'Z')||(path[0]>=L'a'&&path[0]<=L'z'))&&
-        path[1]==L':'&&(path[2]==L'\\'||path[2]==L'/')&&path.find(L'\0')==std::wstring::npos;
+    return path.size() >= 3 && path.size() < MaxPath &&
+        ((path[0] >= L'A' && path[0] <= L'Z') || (path[0] >= L'a' && path[0] <= L'z')) &&
+        path[1] == L':' && (path[2] == L'\\' || path[2] == L'/') && path.find(L'\0') == std::wstring::npos;
 }
-std::wstring DefaultHost() {
-    wchar_t path[32768]{};
-    const auto size=GetModuleFileNameW(nullptr,path,32768);
-    if(!size||size>=32768)return {};
-    return (std::filesystem::path(path).parent_path()/L"LumeIconHost.exe").wstring();
-}
-std::string Narrow(const std::wstring& value) {
-    const int size=WideCharToMultiByte(CP_UTF8,0,value.c_str(),static_cast<int>(value.size()),nullptr,0,nullptr,nullptr);
-    std::string result(size>0?static_cast<std::size_t>(size):0,'\0');
-    if(size>0)WideCharToMultiByte(CP_UTF8,0,value.c_str(),static_cast<int>(value.size()),result.data(),size,nullptr,nullptr);
-    return result;
-}
-// The helper keeps slow shell handlers off the widget thread. When it cannot
-// start (security software quarantines or blocks the unsigned LumeIconHost.exe,
-// a broken install), open the item from Lume itself on a short-lived thread,
-// as the desktop would, instead of refusing every item.
-bool OpenInProcess(const std::wstring& target,const std::wstring& reason) {
-    diag::Log("organizer","icon host unavailable ("+Narrow(reason)+"); opening in process");
-    try {
-        std::thread([target]{
-            if(!OpenShellTarget(target.c_str()))
-                diag::Log("organizer","in-process open failed, error "+std::to_string(GetLastError()));
-        }).detach();
-        return true;
-    } catch(...) { return false; }
-}
-std::wstring QuoteArgument(std::wstring_view value) {
-    std::wstring result=L"\"";
-    std::size_t slashes=0;
-    for(const auto character:value) {
-        if(character==L'\\') { ++slashes; continue; }
-        if(character==L'"') result.append(slashes*2+1,L'\\');
-        else result.append(slashes,L'\\');
-        result.push_back(character);slashes=0;
+
+bool CopyPixels(IWICImagingFactory* factory, IWICBitmapSource* source, Message& message) {
+    Com<IWICFormatConverter> converted;
+    UINT width = 0, height = 0;
+    if (FAILED(source->GetSize(&width, &height)) || !width || !height || width > MaxSide || height > MaxSide ||
+        FAILED(factory->CreateFormatConverter(converted.Put())) ||
+        FAILED(converted->Initialize(source, GUID_WICPixelFormat32bppPBGRA,
+            WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom)) ||
+        FAILED(converted->CopyPixels(nullptr, width * 4, width * height * 4,
+            reinterpret_cast<BYTE*>(message.pixels)))) return false;
+    bool visible = false;
+    for (std::size_t i = 0; i < static_cast<std::size_t>(width) * height; ++i) {
+        const auto color = message.pixels[i], alpha = color >> 24;
+        if (((color >> 16) & 255) > alpha || ((color >> 8) & 255) > alpha || (color & 255) > alpha) return false;
+        visible = visible || alpha != 0;
     }
-    result.append(slashes*2,L'\\');result.push_back(L'"');
-    return result;
+    if (!visible) return false;
+    message.width = width;
+    message.height = height;
+    return true;
 }
+
+bool ShellImage(IWICImagingFactory* factory, const wchar_t* path, Message& message) {
+    Com<IShellItemImageFactory> image;
+    Com<IWICBitmap> source;
+    Bitmap bitmap;
+    const auto attributes = GetFileAttributesW(path);
+    const bool folder = attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY);
+    const auto flags = folder ? SIIGBF_RESIZETOFIT : SIIGBF_ICONONLY;
+    if (FAILED(SHCreateItemFromParsingName(path, nullptr, IID_PPV_ARGS(image.Put()))) ||
+        FAILED(image->GetImage({static_cast<LONG>(message.requestedSide),
+            static_cast<LONG>(message.requestedSide)}, flags, &bitmap.value)) || !bitmap.value) return false;
+    if (SUCCEEDED(factory->CreateBitmapFromHBITMAP(bitmap.value, nullptr,
+        WICBitmapUsePremultipliedAlpha, source.Put())) && CopyPixels(factory, source.value, message)) return true;
+    Com<IWICBitmap> straightAlpha;
+    return SUCCEEDED(factory->CreateBitmapFromHBITMAP(bitmap.value, nullptr,
+        WICBitmapUseAlpha, straightAlpha.Put())) && CopyPixels(factory, straightAlpha.value, message);
 }
+
+bool ResourceIcon(IWICImagingFactory* factory, const wchar_t* path, int index, Message& message) {
+    wchar_t expanded[MaxPath]{};
+    const auto length = ExpandEnvironmentStringsW(path, expanded, static_cast<DWORD>(MaxPath));
+    if (!length || length > MaxPath) return false;
+    Icon icon;
+    Com<IWICBitmap> source;
+    return SUCCEEDED(SHDefExtractIconW(expanded, index, 0, &icon.value, nullptr, message.requestedSide)) && icon.value &&
+        SUCCEEDED(factory->CreateBitmapFromHICON(icon.value, source.Put())) &&
+        CopyPixels(factory, source.value, message);
+}
+
+bool HasExtension(const wchar_t* path, const wchar_t* extension) {
+    const auto* dot = wcsrchr(path, L'.');
+    return dot && _wcsicmp(dot, extension) == 0;
+}
+
+bool NativeAppIcon(const wchar_t* path) {
+    return HasExtension(path, L".exe") || HasExtension(path, L".ico");
+}
+
+bool ExtractImage(IWICImagingFactory* factory, Message& message) {
+    if (_wcsicmp(message.path, WindowsSettingsImage().c_str()) == 0) {
+        const auto app = std::wstring(L"shell:AppsFolder\\") + WindowsSettingsAppId;
+        if (ShellImage(factory, app.c_str(), message)) return true;
+    }
+    if (HasExtension(message.path, L".lnk")) {
+        Com<IShellLinkW> shortcut;
+        Com<IPersistFile> file;
+        if (SUCCEEDED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(shortcut.Put()))) &&
+            SUCCEEDED(shortcut->QueryInterface(IID_PPV_ARGS(file.Put()))) &&
+            SUCCEEDED(file->Load(message.path, STGM_READ))) {
+            wchar_t target[MaxPath]{};
+            int index = 0;
+            const bool hasTarget = SUCCEEDED(shortcut->GetPath(target, static_cast<int>(MaxPath), nullptr, SLGP_RAWPATH)) && *target;
+            wchar_t icon[MaxPath]{};
+            const bool hasCustom = SUCCEEDED(shortcut->GetIconLocation(icon, static_cast<int>(MaxPath), &index)) && *icon;
+            if (hasCustom && ResourceIcon(factory, icon, index, message)) return true;
+            if (!hasCustom && hasTarget && NativeAppIcon(target) && ResourceIcon(factory, target, 0, message)) return true;
+            if (ShellImage(factory, message.path, message)) return true;
+            return hasTarget && (ShellImage(factory, target, message) || ResourceIcon(factory, target, 0, message));
+        }
+    }
+    if (NativeAppIcon(message.path) && ResourceIcon(factory, message.path, 0, message)) return true;
+    return ShellImage(factory, message.path, message) || ResourceIcon(factory, message.path, 0, message);
+}
+
+void NormalizeArtwork(IWICImagingFactory* factory, Message& message) {
+    const unsigned width = message.width, height = message.height, side = message.requestedSide;
+    unsigned left = width, top = height, right = 0, bottom = 0;
+    for (unsigned y = 0; y < height; ++y) for (unsigned x = 0; x < width; ++x) {
+        if ((message.pixels[y * width + x] >> 24) < 48) continue;
+        left = std::min(left, x);
+        top = std::min(top, y);
+        right = std::max(right, x + 1);
+        bottom = std::max(bottom, y + 1);
+    }
+    if (right <= left || bottom <= top) return;
+    const auto artwork = std::max(right - left, bottom - top);
+    const auto canvas = std::max(width, height);
+    if (artwork * 100 >= canvas * 86) return;
+    const unsigned pad = std::max(1u, artwork / 32);
+    left = left > pad ? left - pad : 0;
+    top = top > pad ? top - pad : 0;
+    right = std::min(width, right + pad);
+    bottom = std::min(height, bottom + pad);
+    const unsigned cropWidth = right - left, cropHeight = bottom - top;
+    const unsigned longest = std::max(cropWidth, cropHeight);
+    const unsigned outWidth = std::max(1u, (cropWidth * side + longest / 2) / longest);
+    const unsigned outHeight = std::max(1u, (cropHeight * side + longest / 2) / longest);
+    Com<IWICBitmap> bitmap;
+    Com<IWICBitmapClipper> clip;
+    Com<IWICBitmapScaler> scaler;
+    WICRect crop{static_cast<INT>(left), static_cast<INT>(top), static_cast<INT>(cropWidth), static_cast<INT>(cropHeight)};
+    if (FAILED(factory->CreateBitmapFromMemory(width, height, GUID_WICPixelFormat32bppPBGRA, width * 4, width * height * 4,
+            reinterpret_cast<BYTE*>(message.pixels), bitmap.Put())) ||
+        FAILED(factory->CreateBitmapClipper(clip.Put())) || FAILED(clip->Initialize(bitmap.value, &crop)) ||
+        FAILED(factory->CreateBitmapScaler(scaler.Put())) ||
+        FAILED(scaler->Initialize(clip.value, outWidth, outHeight, WICBitmapInterpolationModeFant))) return;
+    std::vector<std::uint32_t> pixels(static_cast<std::size_t>(outWidth) * outHeight);
+    if (FAILED(scaler->CopyPixels(nullptr, outWidth * 4, outWidth * outHeight * 4, reinterpret_cast<BYTE*>(pixels.data())))) return;
+    std::copy(pixels.begin(), pixels.end(), message.pixels);
+    message.width = outWidth;
+    message.height = outHeight;
+}
+
+bool Extract(Message& message) {
+    Com<IWICImagingFactory> factory;
+    if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(factory.Put()))) ||
+        !ExtractImage(factory.value, message)) return false;
+    NormalizeArtwork(factory.value, message);
+    return true;
+}
+
+class IconCache {
+public:
+    std::shared_ptr<const WidgetBitmap> Find(const std::wstring& path, unsigned side) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (auto it = items_.begin(); it != items_.end(); ++it) {
+            if (it->side == side && it->path == path) {
+                items_.splice(items_.begin(), items_, it);
+                return it->bitmap;
+            }
+        }
+        return {};
+    }
+    void Put(const std::wstring& path, unsigned side, std::shared_ptr<const WidgetBitmap> bitmap) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        items_.remove_if([&](const Item& item) { return item.side == side && item.path == path; });
+        items_.push_front(Item{path, side, std::move(bitmap)});
+        while (items_.size() > 32) items_.pop_back();
+    }
+    void Clear() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        items_.clear();
+    }
+private:
+    struct Item {
+        std::wstring path;
+        unsigned side = 0;
+        std::shared_ptr<const WidgetBitmap> bitmap;
+    };
+    std::mutex mutex_;
+    std::list<Item> items_;
+};
+
+IconCache cache;
+
+std::shared_ptr<const WidgetBitmap> BitmapFrom(const Message& message) {
+    if (!message.width || !message.height || message.width > MaxSide || message.height > MaxSide) return {};
+    auto bitmap = std::make_shared<WidgetBitmap>();
+    bitmap->width = message.width;
+    bitmap->height = message.height;
+    bitmap->pixels.assign(message.pixels, message.pixels + static_cast<std::size_t>(message.width) * message.height);
+    for (const auto color : bitmap->pixels) {
+        const auto alpha = color >> 24;
+        if (((color >> 16) & 255) > alpha || ((color >> 8) & 255) > alpha || (color & 255) > alpha) return {};
+    }
+    return bitmap;
+}
+using ExtractDelayFn = void (*)();
+std::atomic<ExtractDelayFn> extractDelay{nullptr};
+std::atomic<int> openInFlight{0};
+constexpr int kMaxOpenInFlight = 4;
+
+struct ExtractTask {
+    std::mutex mutex;
+    std::atomic_bool abandon{false};
+    bool done = false;
+    std::unique_ptr<Message> message;
+    std::shared_ptr<const WidgetBitmap> bitmap;
+};
+
+void FinishTask(const std::shared_ptr<ExtractTask>& task, std::shared_ptr<const WidgetBitmap> bitmap) {
+    std::lock_guard<std::mutex> lock(task->mutex);
+    if (bitmap && !task->abandon.load(std::memory_order_relaxed)) task->bitmap = std::move(bitmap);
+    task->done = true;
+}
+
+struct WorkerLifetime {
+    std::mutex mutex;
+    std::condition_variable cv;
+    bool stopped = false;
+    bool inFlight = false;
+    bool exited = false;
+    bool started = false;
+    bool handedOff = false;
+    bool comOk = false;
+    unsigned threadsStarted = 0;
+    std::thread thread;
+    std::shared_ptr<ExtractTask> job;
+
+    ~WorkerLifetime() {
+        if (!thread.joinable()) return;
+        if (thread.get_id() == std::this_thread::get_id()) thread.detach();
+        else thread.join();
+    }
+
+    void ThreadMain() {
+        bool owned = false;
+        try {
+            const HRESULT hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+            owned = SUCCEEDED(hr);
+            comOk = owned;
+            for (;;) {
+                std::shared_ptr<ExtractTask> task;
+                {
+                    std::unique_lock<std::mutex> lock(mutex);
+                    cv.wait(lock, [&] { return stopped || static_cast<bool>(job); });
+                    if (stopped) {
+                        if (job) {
+                            job->abandon.store(true, std::memory_order_release);
+                            FinishTask(job, {});
+                            job.reset();
+                        }
+                        break;
+                    }
+                    task = std::move(job);
+                    inFlight = true;
+                }
+                std::shared_ptr<const WidgetBitmap> bitmap;
+                try {
+                    if (const auto delay = extractDelay.load(std::memory_order_acquire)) delay();
+                    if (task && !task->abandon.load(std::memory_order_acquire) && task->message &&
+                        comOk && Extract(*task->message)) {
+                        bitmap = BitmapFrom(*task->message);
+                    }
+                } catch (...) {
+                    bitmap.reset();
+                }
+                if (task) FinishTask(task, std::move(bitmap));
+                {
+                    std::lock_guard<std::mutex> lock(mutex);
+                    inFlight = false;
+                    cv.notify_all();
+                    if (stopped) break;
+                }
+            }
+        } catch (...) {}
+        if (owned) CoUninitialize();
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            inFlight = false;
+            exited = true;
+            cv.notify_all();
+        }
+    }
+};
+
+}  // namespace
+
+void SetOrganizerIconExtractDelayForTest(void (*delay)()) {
+    extractDelay.store(delay, std::memory_order_release);
+}
+
 bool OpenOrganizerTarget(const std::wstring& target) {
-    if(target.empty()||target.size()>=organizer_icon_ipc::MaxPath)return false;
-    const auto host=DefaultHost();
-    if(host.empty())return OpenInProcess(target,L"no module path");
-    if(GetFileAttributesW(host.c_str())==INVALID_FILE_ATTRIBUTES)
-        return OpenInProcess(target,L"LumeIconHost.exe missing, error "+std::to_wstring(GetLastError()));
-    STARTUPINFOW startup{};startup.cb=sizeof(startup);
-    startup.dwFlags=STARTF_USESHOWWINDOW;startup.wShowWindow=SW_HIDE;
-    auto command=QuoteArgument(host)+L" --open "+QuoteArgument(target);
-    PROCESS_INFORMATION process{};
-    const auto created=CreateProcessW(host.c_str(),command.data(),nullptr,nullptr,FALSE,
-        CREATE_NO_WINDOW|CREATE_SUSPENDED,nullptr,nullptr,
-        &startup,&process);
-    if(!created)return OpenInProcess(target,L"LumeIconHost.exe blocked, error "+std::to_wstring(GetLastError()));
-    // Pass on the foreground right, so the opened program comes to the front
-    // at once even when the caller is a desktop-level window (the organizer).
-    AllowSetForegroundWindow(process.dwProcessId);
-    // Do not let the helper reach ShellExecute before the foreground grant.
-    if(ResumeThread(process.hThread)==static_cast<DWORD>(-1)){
-        TerminateProcess(process.hProcess,1);
-        CloseHandle(process.hThread);CloseHandle(process.hProcess);return false;
+    if (target.empty() || target.size() >= MaxPath) return false;
+    // ShellExecuteEx returns before a usable process id exists, so the
+    // foreground grant stays process-wide. Launches themselves are capped.
+    const int previous = openInFlight.fetch_add(1, std::memory_order_acq_rel);
+    if (previous >= kMaxOpenInFlight) {
+        openInFlight.fetch_sub(1, std::memory_order_acq_rel);
+        return false;
     }
-    CloseHandle(process.hThread);CloseHandle(process.hProcess);
+    AllowSetForegroundWindow(ASFW_ANY);
+    try {
+        std::thread([copy = target] {
+            struct Release {
+                ~Release() { openInFlight.fetch_sub(1, std::memory_order_acq_rel); }
+            } release;
+            try { OpenShellTarget(copy.c_str()); }
+            catch (...) {}
+        }).detach();
+    } catch (...) {
+        openInFlight.fetch_sub(1, std::memory_order_acq_rel);
+        return false;
+    }
     return true;
 }
 
 struct OrganizerIconExtractor::Impl {
-    explicit Impl(std::wstring executable,unsigned timeoutMs)
-        :executable(executable.empty()?DefaultHost():std::move(executable)),
-         timeoutMs(std::clamp(timeoutMs,50U,10000U)){}
-    ~Impl(){
-        if(!Stop()&&process.value) {
-            // Kernel I/O cancellation can outlast the bounded shutdown. Keep
-            // the actual handles/count visible without a permanent poll thread.
-            pending.Keep(process.Release(),job.Release());counted=false;
-            ReleaseIpc();
-        }
+    explicit Impl(std::wstring, unsigned timeoutMs)
+        : timeoutMs_(timeoutMs), life_(std::make_shared<WorkerLifetime>()) {}
+    std::shared_ptr<WorkerLifetime> Life() const {
+        std::lock_guard<std::mutex> lock(gate_);
+        return life_;
     }
-    bool Start() {
-        if(stopping&&!Stop())return false;
-        if(process.value&&WaitForSingleObject(process.value,0)==WAIT_TIMEOUT)return true;
-        if(!Stop()||pending.Reap())return false;
-        if(executable.empty()||executable.find(L'"')!=std::wstring::npos)return false;
-        SECURITY_ATTRIBUTES security{sizeof(security),nullptr,TRUE};
-        mapping.Reset(CreateFileMappingW(INVALID_HANDLE_VALUE,&security,PAGE_READWRITE,0,
-            sizeof(organizer_icon_ipc::Message),nullptr));
-        request.Reset(CreateEventW(&security,FALSE,FALSE,nullptr));
-        reply.Reset(CreateEventW(&security,FALSE,FALSE,nullptr));
-        quit.Reset(CreateEventW(&security,TRUE,FALSE,nullptr));
-        job.Reset(CreateJobObjectW(nullptr,nullptr));
-        if(!mapping.value||!request.value||!reply.value||!quit.value||!job.value){Stop();return false;}
-        JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
-        limits.BasicLimitInformation.LimitFlags=JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-        if(!SetInformationJobObject(job.value,JobObjectExtendedLimitInformation,&limits,sizeof(limits))){
-            Stop();return false;
-        }
-        message=static_cast<organizer_icon_ipc::Message*>(
-            MapViewOfFile(mapping.value,FILE_MAP_ALL_ACCESS,0,0,sizeof(organizer_icon_ipc::Message)));
-        if(!message){Stop();return false;}
-        *message=organizer_icon_ipc::Message{};
-        std::vector<HANDLE> inherited{mapping.value,request.value,reply.value,quit.value};
-        SIZE_T bytes=0;
-        InitializeProcThreadAttributeList(nullptr,2,0,&bytes);
-        std::vector<unsigned char> storage(bytes);
-        auto* attributes=reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(storage.data());
-        if(!InitializeProcThreadAttributeList(attributes,2,0,&bytes)){Stop();return false;}
-        if(!UpdateProcThreadAttribute(attributes,0,PROC_THREAD_ATTRIBUTE_HANDLE_LIST,inherited.data(),
-            inherited.size()*sizeof(HANDLE),nullptr,nullptr)||
-           !UpdateProcThreadAttribute(attributes,0,PROC_THREAD_ATTRIBUTE_JOB_LIST,&job.value,
-            sizeof(HANDLE),nullptr,nullptr)){
-            DeleteProcThreadAttributeList(attributes);Stop();return false;
-        }
-        STARTUPINFOEXW startup{};startup.StartupInfo.cb=sizeof(startup);startup.lpAttributeList=attributes;
-        startup.StartupInfo.dwFlags=STARTF_USESHOWWINDOW;startup.StartupInfo.wShowWindow=SW_HIDE;
-        std::wstring command=L"\""+executable+L"\"";
-        for(auto handle:inherited)command+=L" "+std::to_wstring(reinterpret_cast<std::uintptr_t>(handle));
-        PROCESS_INFORMATION created{};
-        const bool started=CreateProcessW(executable.c_str(),command.data(),nullptr,nullptr,TRUE,
-            CREATE_SUSPENDED|CREATE_NO_WINDOW|EXTENDED_STARTUPINFO_PRESENT,nullptr,nullptr,
-            &startup.StartupInfo,&created)!=FALSE;
-        DeleteProcThreadAttributeList(attributes);
-        if(!started){Stop();return false;}
-        process.Reset(created.hProcess);Handle thread;thread.value=created.hThread;
-        pid=created.dwProcessId;counted=true;++hosts;
-        // JOB_LIST closes the crash window between creation and assignment.
-        if(ResumeThread(thread.value)==static_cast<DWORD>(-1)){
-            Stop();return false;
-        }
-        return true;
-    }
-    std::shared_ptr<const WidgetBitmap> Read(const std::wstring& path,const std::atomic_bool& cancelled,unsigned pixelSize) {
-        if(cancelled||(!LocalPath(path)&&!IsDockShellTarget(path))){if(cancelled)Stop();return {};}
-        if(!pixelSize||pixelSize>organizer_icon_ipc::MaxSide)return {};
-        if(!Start())return {};
-        message->result=organizer_icon_ipc::Result::Pending;
-        message->width=0;message->height=0;
-        message->requestedSide=pixelSize;
-        message->pathLength=static_cast<std::uint32_t>(path.size());
-        std::copy(path.begin(),path.end(),message->path);message->path[path.size()]=L'\0';
-        if(!SetEvent(request.value)){Stop();return {};}
-        const auto deadline=GetTickCount64()+timeoutMs;
-        const HANDLE waitHandles[]{reply.value,process.value};
-        for(;;) {
-            if(cancelled||GetTickCount64()>=deadline){Stop();return {};}
-            const auto status=WaitForMultipleObjects(2,waitHandles,FALSE,20);
-            if(status==WAIT_TIMEOUT)continue;
-            if(status!=WAIT_OBJECT_0){Stop();return {};}
-            if(message->magic!=organizer_icon_ipc::Magic||message->version!=organizer_icon_ipc::Version){
-                Stop();return {};
-            }
-            if(message->result==organizer_icon_ipc::Result::Missing)return {};
-            const auto width=message->width,height=message->height;
-            if(message->result!=organizer_icon_ipc::Result::Ready||!width||!height||
-               width>organizer_icon_ipc::MaxSide||height>organizer_icon_ipc::MaxSide){
-                Stop();return {};
-            }
-            auto bitmap=std::make_shared<WidgetBitmap>();bitmap->width=width;bitmap->height=height;
-            bitmap->pixels.assign(message->pixels,message->pixels+static_cast<std::size_t>(width)*height);
-            for(const auto color:bitmap->pixels) {
-                const auto alpha=color>>24;
-                if(((color>>16)&255)>alpha||((color>>8)&255)>alpha||(color&255)>alpha){Stop();return {};}
-            }
-            return bitmap;
-        }
-    }
-    bool Stop() {
-        if(process.value) {
-            stopping=true;
-            if(quit.value)SetEvent(quit.value);
-            if(WaitForSingleObject(process.value,60)!=WAIT_OBJECT_0) {
-                if(!TerminateJobObject(job.value,1))TerminateProcess(process.value,1);
-                if(WaitForSingleObject(process.value,2000)!=WAIT_OBJECT_0)return false;
-            }
-        }
-        process.Reset();job.Reset();pid=0;
-        if(counted){--hosts;counted=false;}
-        ReleaseIpc();stopping=false;return true;
-    }
-    void ReleaseIpc() {
-        if(message){UnmapViewOfFile(message);message=nullptr;}
-        mapping.Reset();request.Reset();reply.Reset();quit.Reset();
-    }
-    std::wstring executable;unsigned timeoutMs;
-    Handle mapping,request,reply,quit,job,process;
-    organizer_icon_ipc::Message* message=nullptr;
-    unsigned pid=0;bool counted=false,stopping=false;
+    unsigned timeoutMs_;
+    mutable std::mutex gate_;
+    std::shared_ptr<WorkerLifetime> life_;
 };
-OrganizerIconExtractor::OrganizerIconExtractor(std::wstring executable,unsigned timeoutMs)
-    :impl_(std::make_unique<Impl>(std::move(executable),timeoutMs)){}
-OrganizerIconExtractor::~OrganizerIconExtractor()=default;
+
+OrganizerIconExtractor::OrganizerIconExtractor(std::wstring executable, unsigned timeoutMs)
+    : impl_(std::make_unique<Impl>(std::move(executable), timeoutMs)) {}
+
+OrganizerIconExtractor::~OrganizerIconExtractor() {
+    try { Stop(); } catch (...) {}
+}
+
 std::shared_ptr<const WidgetBitmap> OrganizerIconExtractor::Read(
-    const std::wstring& path,const std::atomic_bool& cancelled,unsigned pixelSize){return impl_->Read(path,cancelled,pixelSize);}
-bool OrganizerIconExtractor::Stop(){return impl_->Stop();}
-unsigned OrganizerIconExtractor::ProcessId()const{return impl_->pid;}
-unsigned OrganizerIconExtractor::ActiveHosts(){pending.Reap();return hosts.load();}
-unsigned OrganizerIconExtractor::PendingCleanup(){return pending.Reap();}
+    const std::wstring& path, const std::atomic_bool& cancelled, unsigned pixelSize) {
+    if (cancelled.load() || (!LocalPath(path) && !IsDockShellTarget(path))) return {};
+    if (!pixelSize || pixelSize > MaxSide || path.size() >= MaxPath) return {};
+    const unsigned timeoutMs = impl_->timeoutMs_;
+    auto life = impl_->Life();
+    if (!life) return {};
+    {
+        std::lock_guard<std::mutex> lock(life->mutex);
+        if (life->stopped) return {};
+    }
+    if (auto cached = cache.Find(path, pixelSize)) return cached;
+    auto task = std::make_shared<ExtractTask>();
+    task->message = std::make_unique<Message>();
+    task->message->requestedSide = pixelSize;
+    task->message->pathLength = static_cast<std::uint32_t>(path.size());
+    std::copy(path.begin(), path.end(), task->message->path);
+    task->message->path[path.size()] = L'\0';
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
+    std::shared_ptr<const WidgetBitmap> bitmap;
+    try {
+        std::unique_lock<std::mutex> lock(life->mutex);
+        if (life->stopped || life->exited) return {};
+        if (!life->started) {
+            life->thread = std::thread([life] { life->ThreadMain(); });
+            life->started = true;
+            life->threadsStarted = 1;
+        }
+        while ((life->inFlight || life->job) && !life->stopped && !life->exited) {
+            if (cancelled.load() || std::chrono::steady_clock::now() >= deadline) return {};
+            life->cv.wait_until(lock, deadline);
+        }
+        if (life->stopped || life->exited || cancelled.load() ||
+            std::chrono::steady_clock::now() >= deadline) return {};
+        life->job = task;
+        life->cv.notify_all();
+        while (true) {
+            {
+                std::lock_guard<std::mutex> taskLock(task->mutex);
+                if (task->done) {
+                    bitmap = task->bitmap;
+                    break;
+                }
+            }
+            if (life->stopped || cancelled.load() || std::chrono::steady_clock::now() >= deadline) {
+                task->abandon.store(true, std::memory_order_release);
+                return {};
+            }
+            life->cv.wait_until(lock, deadline);
+        }
+        if (life->stopped || cancelled.load() || !bitmap) {
+            task->abandon.store(true, std::memory_order_release);
+            return {};
+        }
+    } catch (...) {
+        task->abandon.store(true, std::memory_order_release);
+        return {};
+    }
+    cache.Put(path, pixelSize, bitmap);
+    bool discard = false;
+    {
+        std::lock_guard<std::mutex> lock(life->mutex);
+        discard = life->stopped || cancelled.load();
+    }
+    if (discard) {
+        task->abandon.store(true, std::memory_order_release);
+        cache.Clear();
+        return {};
+    }
+    return bitmap;
+}
+
+bool OrganizerIconExtractor::Stop() {
+    auto life = impl_->Life();
+    if (!life) return true;
+    {
+        std::lock_guard<std::mutex> lock(life->mutex);
+        life->stopped = true;
+        life->cv.notify_all();
+    }
+    cache.Clear();
+    std::thread toJoin;
+    {
+        std::unique_lock<std::mutex> lock(life->mutex);
+        if (!life->handedOff) {
+            life->cv.wait_for(lock, std::chrono::milliseconds(100), [&] { return life->exited; });
+            life->handedOff = true;
+            if (life->thread.joinable()) {
+                if (life->exited) toJoin = std::move(life->thread);
+                else life->thread.detach();
+            }
+        }
+    }
+    try {
+        if (toJoin.joinable()) toJoin.join();
+    } catch (...) {
+        if (toJoin.joinable()) toJoin.detach();
+    }
+    return true;
+}
+
+unsigned OrganizerIconExtractor::ProcessId() const { return 0; }
+unsigned OrganizerIconExtractor::WorkerThreadsStarted() const {
+    auto life = impl_->Life();
+    if (!life) return 0;
+    std::lock_guard<std::mutex> lock(life->mutex);
+    return life->threadsStarted;
+}
+unsigned OrganizerIconExtractor::ActiveHosts() { return 0; }
+unsigned OrganizerIconExtractor::PendingCleanup() { return 0; }
+
 std::shared_ptr<const WidgetBitmap> ReadOrganizerIcon(
-    const std::wstring& path,const std::atomic_bool& cancelled,unsigned pixelSize){
-    OrganizerIconExtractor extractor;return extractor.Read(path,cancelled,pixelSize);
+    const std::wstring& path, const std::atomic_bool& cancelled, unsigned pixelSize) {
+    OrganizerIconExtractor extractor;
+    return extractor.Read(path, cancelled, pixelSize);
 }
-}
+}  // namespace lume::platform::windows

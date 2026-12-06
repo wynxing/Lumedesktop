@@ -47,7 +47,6 @@
 #include "platform/windows/clock_runtime.h"
 #include "platform/windows/local_settings_file_store.h"
 #include "platform/windows/music_login_diagnosis.h"
-#include "platform/windows/music_score_source.h"
 #include "platform/windows/webview_page_window.h"
 #include "platform/windows/reminder/local_reminder_runtime.h"
 #include "platform/windows/shell_activation.h"
@@ -1620,13 +1619,8 @@ int RunDesktopApplication(HINSTANCE instance){
         executable.resize(executableLength);
         options.taskbarPaths.payloadRoot=std::filesystem::path(executable).parent_path()/L"taskbar-runtime";
         options.wallpaperOptions.executable=(std::filesystem::path(executable).parent_path()/L"wallpaper-runtime"/L"mpv.exe").wstring();
-        options.music.executable=(std::filesystem::path(executable).parent_path()/L"LumeMusicHost.exe").wstring();
     }
-    // 音符律动 melody analysis: whole-song decode and analysis on the session worker.
-    options.music.analyzeScore=[](const std::string& source,const std::function<bool()>& cancelled){
-        const auto audio=lume::music::DecodeScoreAudio(source,cancelled);
-        return audio.mono.empty()?lume::music::MelodyAnalysis{}:lume::music::AnalyzeMelody(audio.mono,audio.rate,cancelled);
-    };
+    // Whole-track decode used to run beside playback. analyzeScore stays empty.
     options.taskbarPaths.allowSystemEffects=true;
     options.minimizePreferencesPath=lume::platform::windows::GetMinimizePreferencesPath();
     options.musicPreferencesPath=lume::platform::windows::GetMusicPreferencesPath();

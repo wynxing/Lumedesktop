@@ -1301,8 +1301,7 @@ void TestRealHostQueueAndEof() {
     wchar_t module[32768]{};
     const auto length = GetModuleFileNameW(nullptr, module, static_cast<DWORD>(std::size(module)));
     const auto executable = std::filesystem::path(std::wstring(module, length)).parent_path() / L"LumeMusicHost.exe";
-    Check(std::filesystem::exists(executable), "real queue integration requires sibling LumeMusicHost.exe");
-    if (!std::filesystem::exists(executable)) return;
+    // The host runs in this process. The path is retained for the adapter and does not need to exist.
     const auto root = std::filesystem::temp_directory_path() /
         ("lume-queue-" + std::to_string(GetCurrentProcessId()));
     std::filesystem::create_directories(root);
