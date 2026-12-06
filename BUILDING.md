@@ -53,6 +53,14 @@ cmake --build --preset windows-release
 ctest --preset windows-release
 ```
 
+`ctest --preset windows-release` 默认只运行精简核心回归 `lume-v2-tests`。需要完整旧版验收探针时，在 configure 阶段加上 `-DLUME_BUILD_LEGACY_TESTS=ON`：
+
+```bat
+cmake --preset windows-release -DLUME_BUILD_LEGACY_TESTS=ON
+cmake --build --preset windows-release
+ctest --preset windows-release
+```
+
 界面测试（在 `native-rebuild/ui/` 下）：
 
 ```bat

@@ -74,8 +74,6 @@ if (-not $InteractiveChild) {
 New-Item -ItemType Directory -Force -Path $BenchDir | Out-Null
 if (-not (Test-Path -LiteralPath $LogPath)) { New-Item -ItemType File -Path $LogPath | Out-Null }
 Log "measure begin"
-foreach ($existingRoot in @(Get-OurRoots)) { $script:PreexistingRoots[[int]$existingRoot] = $true }
-Log ("preexisting release LumeShell count=" + $script:PreexistingRoots.Count)
 
 Add-Type -TypeDefinition @"
 using System;
@@ -147,6 +145,8 @@ function Get-OurRoots {
 
 $script:PreexistingRoots = @{}
 $script:OwnedExtra = @{}
+foreach ($existingRoot in @(Get-OurRoots)) { $script:PreexistingRoots[[int]$existingRoot] = $true }
+Log ("preexisting release LumeShell count=" + $script:PreexistingRoots.Count)
 
 function Stop-OurShells {
     $roots = @(Get-OurRoots | Where-Object { -not $script:PreexistingRoots.ContainsKey([int]$_) })

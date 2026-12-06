@@ -22,7 +22,7 @@ if(COMMAND lume_enable_native_warnings)
   lume_enable_native_warnings(lume-application-settings-session)
 endif()
 
-if(BUILD_TESTING)
+if(LUME_BUILD_LEGACY_TESTS)
   foreach(_test IN ITEMS protocol service update file session installer)
     set(_target "lume-application-settings-${_test}-test")
     add_executable(${_target} "${_application_settings_root}/tests/unit/application_settings_${_test}_test.cpp")

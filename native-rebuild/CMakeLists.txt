@@ -19,6 +19,9 @@ include(cmake/LayerPlatform.cmake)
 include(cmake/LayerSessions.cmake)
 include(cmake/LayerApps.cmake)
 
+option(LUME_BUILD_LEGACY_TESTS "Build legacy per-target test executables" OFF)
+
+if(LUME_BUILD_LEGACY_TESTS)
 add_subdirectory(tests/unit)
 
 # Packaging consumes exact target paths from this configuration. Never select
@@ -104,3 +107,8 @@ endforeach()
 string(APPEND lume_acceptance_probe_json "\n}\n")
 file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/acceptance-probes-$<CONFIG>.json"
   CONTENT "${lume_acceptance_probe_json}")
+else()
+add_subdirectory(tests/v2)
+add_test(NAME lume-v2-tests COMMAND lume-v2-tests)
+set_tests_properties(lume-v2-tests PROPERTIES TIMEOUT 15)
+endif()

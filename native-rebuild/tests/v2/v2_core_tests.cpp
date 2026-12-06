@@ -1,0 +1,93 @@
+#include "core/music/music_host_protocol.h"
+#include "core/music/music_model.h"
+#include "core/settings/json_settings_codec.h"
+#include "core/window/screen_fit.h"
+
+#include <cstdlib>
+#include <iostream>
+#include <string>
+
+namespace {
+void Expect(bool value, const char* message) {
+    if (!value) {
+        std::cerr << "FAIL: " << message << '\n';
+        std::exit(1);
+    }
+}
+
+void TestSettingsCodec() {
+    lume::settings::JsonSettingsCodec codec;
+    lume::settings::SettingsSnapshot snapshot;
+    snapshot.clock.enabled = true;
+    std::string text;
+    Expect(codec.Encode(snapshot, text), "a current settings snapshot encodes");
+    lume::settings::SettingsSnapshot decoded;
+    Expect(codec.Decode(text, decoded), "encoded settings decode");
+    Expect(decoded.schemaVersion == lume::settings::kCurrentSchemaVersion, "schema version round-trips");
+    Expect(decoded.clock.enabled, "clock enabled round-trips");
+    Expect(decoded.clock.style == snapshot.clock.style, "clock style round-trips");
+    Expect(decoded.widgets.empty(), "the codec keeps the widget list empty");
+    snapshot.schemaVersion = 0;
+    Expect(!codec.Encode(snapshot, text), "an unknown schema version is rejected");
+    Expect(!codec.Decode("{}", decoded), "settings json without a clock is rejected");
+}
+
+void TestScreenFit() {
+    Expect(lume::window::FitScale(2048, 1152) == 1.0, "the reference display keeps the tuned defaults");
+    Expect(lume::window::FitScale(2560, 1440) == 1.0, "larger displays never enlarge defaults");
+    Expect(lume::window::FitScale(1280, 720) == lume::window::FitMinimum, "small displays stop at the floor");
+    Expect(lume::window::FitScale(0, 720) == 1.0 && lume::window::FitScale(1280, -1) == 1.0,
+           "invalid monitor sizes leave defaults unchanged");
+    Expect(lume::window::FitLength(820, 0.7, 320) == 574, "fitted length shrinks by the scale");
+    Expect(lume::window::FitLength(420, 0.7, 320) == 320, "fitted length respects the minimum");
+    const lume::window::PhysicalRect work{0, 0, 1000, 600};
+    const auto first = lume::window::FreeSlot(work, 300, 150, 30, 10, {});
+    Expect(first.x == 670 && first.y == 30, "the first free slot is the top-right");
+}
+
+void TestMusicModel() {
+    lume::music::MusicModel model;
+    Expect(!model.Play(), "an empty queue cannot start");
+    Expect(!model.Next(), "an empty queue cannot advance");
+    lume::music::Track track;
+    track.id = "one";
+    track.title = "One";
+    track.duration = 180;
+    model.ReplaceQueue({track});
+    Expect(model.PlayNow(0), "the first track can start");
+    Expect(model.Snapshot().playing, "play now enters the playing state");
+    Expect(model.Snapshot().current.has_value() && model.Snapshot().current->id == "one",
+           "play now selects the requested track");
+    Expect(model.Seek(190), "seek accepts a finite position");
+    Expect(model.Snapshot().position == 180, "seek clamps to the track duration");
+    Expect(model.Pause(), "pause accepts the current track");
+    Expect(!model.Snapshot().playing, "pause clears the playing flag");
+    Expect(model.Snapshot().current.has_value() && model.Snapshot().current->id == "one",
+           "pause keeps the current track");
+}
+
+void TestMusicProtocol() {
+    Expect(lume::music::ValidAudioQuality("lossless"), "lossless is a known quality");
+    Expect(!lume::music::ValidAudioQuality("tape"), "an unknown quality is rejected");
+    lume::music::HostCommand command;
+    command.session = "v2";
+    command.sequence = 7;
+    command.action = "pause";
+    const std::string text = lume::music::EncodeHostCommand(command);
+    const auto decoded = lume::music::DecodeHostCommand(text);
+    Expect(decoded.has_value(), "a pause command decodes");
+    Expect(decoded->session == "v2" && decoded->sequence == 7 && decoded->action == "pause",
+           "command fields round-trip");
+    Expect(!lume::music::DecodeHostCommand("{\"action\":\"nope\"}").has_value(),
+           "a command without the required fields is rejected");
+}
+}  // namespace
+
+int main() {
+    TestSettingsCodec();
+    TestScreenFit();
+    TestMusicModel();
+    TestMusicProtocol();
+    std::cout << "lume-v2-tests passed\n";
+    return 0;
+}

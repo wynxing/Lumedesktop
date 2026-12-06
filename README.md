@@ -24,11 +24,7 @@
 
 ## 软件展示
 
-![Lume 桌面组件、启动台与 Dock 界面](showcase/lume-desktop-software-overview.png)
-
-![Lume Dock 交互演示](showcase/lume-desktop-dock-motion.gif)
-
-![Lume 桌面界面交互演示](showcase/lume-desktop-wide-motion.gif)
+界面演示用的总览图和动图已在 `rewrite/native-v2` 精简时移除，不再随仓库携带这些大文件。功能范围见上一节。
 
 ## 许可
 
