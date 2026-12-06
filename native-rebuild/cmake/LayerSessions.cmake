@@ -45,6 +45,7 @@ add_library(lume-music-accounts STATIC
   platform/windows/music_providers/netease_playback.cpp
   platform/windows/music_providers/qq_account.cpp
   platform/windows/music_providers/kugou_account.cpp
+  platform/windows/music_providers/qishui_account.cpp
 )
 target_include_directories(lume-music-accounts PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_features(lume-music-accounts PUBLIC cxx_std_17)

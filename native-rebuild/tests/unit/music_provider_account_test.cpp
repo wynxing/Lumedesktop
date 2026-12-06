@@ -106,16 +106,26 @@ void CredentialErrorContract() {
         session.Shutdown();
     }
 }
-void QishuiReturnsUnsupported() {
+void QishuiUsesNativeExecutor() {
     auto options = Fixtures();
     options.verification = false;
-    options.execute = nullptr;
+    options.execute = [](Provider provider, Operation op, Json& secrets, const Cancelled&) {
+        if (provider == Provider::Qishui && op == Operation::Begin) {
+            secrets["deviceId"] = "1234567890123456789";
+            Reply reply;
+            reply.status = "authorizing";
+            reply.phase = "waiting";
+            reply.qrImage = "data:image/png;base64,ZmFrZS1xcg==";
+            return reply;
+        }
+        return SignedIn();
+    };
     MusicProviderAccountSession session(options);
     session.HandlePage({"begin", Provider::Qishui, 1});
-    Require(Await([&] { return State(session)["accounts"][3]["status"] == "error"; }),
-        "Qishui begin finishes without external runtime");
-    Require(State(session)["accounts"][3]["error"] == "unsupported",
-        "Qishui reports unsupported natively");
+    Require(Await([&] { return State(session)["accounts"][3]["status"] == "authorizing"; }),
+        "Qishui begin enters authorizing state via native executor");
+    Require(State(session)["accounts"][3]["qrImage"] == "data:image/png;base64,ZmFrZS1xcg==",
+        "Qishui surfaces QR image natively");
     session.Shutdown();
 }
 void ShutdownLogout() {
@@ -718,7 +728,7 @@ int main() {
         PublicProfileLimits();
         InvalidPublicProfile();
         CredentialErrorContract();
-        QishuiReturnsUnsupported();
+        QishuiUsesNativeExecutor();
         RefreshProfile();
         PollRetriesTransientFailures();
         PollFailureCapStillEndsTheAttempt();

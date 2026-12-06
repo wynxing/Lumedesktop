@@ -20,6 +20,7 @@ std::vector<std::string> LoginHosts(music::auth::Provider provider) {
     switch (provider) {
     case music::auth::Provider::QQ: return {"ssl.ptlogin2.qq.com", "u.y.qq.com", "api.tencentmusic.com"};
     case music::auth::Provider::Kugou: return {"login-user.kugou.com", "userservice.kugou.com", "gateway.kugou.com"};
+    case music::auth::Provider::Qishui: return {"open.douyin.com", "open.qishui.com", "open-client.douyin.com"};
     default: return {"interfacepc.music.163.com", "music.163.com"};
     }
 }

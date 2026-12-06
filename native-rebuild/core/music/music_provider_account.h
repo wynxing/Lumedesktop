@@ -45,6 +45,7 @@ struct HttpResponse {
     std::string contentType;
     std::vector<std::string> cookies;
     std::string location;
+    std::map<std::string, std::string> headers = {};
 };
 using Exchange = std::function<HttpResponse(const HttpRequest&, const Cancelled&)>;
 

@@ -110,6 +110,13 @@ Json Credentials(Provider provider) {
     if (provider == Provider::Kugou)
         return {{"userid", "77"}, {"token", "synthetic-kugou-secret"}, {"dfid", "synthetic-dfid"},
             {"KUGOU_API_GUID", std::string(32, 'A')}, {"KUGOU_API_MID", "123456"}};
+    if (provider == Provider::Qishui) {
+        static const auto guard = lume::music::auth::CreateQishuiGuard();
+        return {{"userId", "77"}, {"deviceId", "1234567890123456789"},
+            {"ticket", "synthetic-qishui-ticket"}, {"guardKey", guard.guardKey},
+            {"guardCert", "synthetic-qishui-cert"}, {"guardTsSign", "synthetic-qishui-tssign"},
+            {"accessCode", "synthetic-qishui-ac"}, {"expiresAt", now + 36000000}};
+    }
     return {{"credential", {{"uin", "77"}, {"musicKey", "synthetic-qq-secret"}, {"loginType", 2}}},
         {"device", {{"openUdid", "synthetic-udid"}, {"qimei16", "synthetic-q16"},
             {"qimei36", "synthetic-q36"}, {"qimeiUpdatedAt", now}, {"sessionUid", "uid"},
@@ -145,8 +152,9 @@ void CollectionSchema(const Json& page) {
     for (const auto* key : {"playlists", "recommendations"})
         for (const auto& item : page[key])
             Expect(item.size() == (item.contains("isLiked") ? 8 : 7) &&
-                (!item.contains("isLiked") || (item["providerId"] == "qq" && item["owned"] == true &&
-                    item["isLiked"] == true)) && item.contains("providerId") && !item.contains("provider") &&
+                (!item.contains("isLiked") || ((item["providerId"] == "qq" || item["providerId"] == "qishui") &&
+                    item["owned"] == true && item["isLiked"] == true)) &&
+                item.contains("providerId") && !item.contains("provider") &&
                 item["owned"].is_boolean() && item["type"].is_string() &&
                 item["description"].is_string(), "collection canonical schema");
 }
@@ -1691,6 +1699,140 @@ void KugouPlayback() {
         Error([&] { f.Run("resolve", {{"id", hash}}); }, "unavailable");
     }
 }
+Json QishuiTrackJson(const std::string& id = "1001", bool encryptedFull = false, bool useUrlPlayerInfo = false,
+                     const std::string& mainUrl = "https://v3.douyinvod.com/full.m4a") {
+    Json videoList = Json::array({{
+        {"main_url", mainUrl},
+        {"encrypt_info", {{"encrypt", encryptedFull}}},
+        {"video_meta", {{"quality", "lossless"}, {"bitrate", 900000}}}
+    }});
+    Json videoModelInfo = useUrlPlayerInfo
+        ? Json{{"url_player_info", "https://vod.bytedanceapi.com/?Action=GetPlayInfo"}}
+        : Json{{"video_model", videoList.dump().size() ? Json{{"video_list", videoList}}.dump() : ""}};
+    return {
+        {"base_info", {{"id", id}, {"name", "Fixture"}, {"duration_ms", 123000}}},
+        {"related_info", {{"artist_links", Json::array({{{"id", "1"}, {"name", "Artist"}}})},
+                          {"album_link", {{"id", "2"}, {"name", "Album"}}}}},
+        {"display_info", {
+            {"cover_url", {{"urls", Json::array({"https://p3.douyinpic.com/"})},
+                           {"uri", "cover"}, {"template_prefix", "tpl"}}},
+            {"lyric_info", {{"lyric_entity", {{"type", "krc"}, {"content", "[1000,1000]<0,1000,0>Hello"}}},
+                            {"lang_translations", {{"zh-CN", {{"type", "lrc"}, {"content", "[00:01.00]你好"}}}}}}}
+        }},
+        {"player_info", {{"full", {{"video_model_info", videoModelInfo}}},
+                         {"preview", {{"video_model_info", {{"video_model", Json{{"video_list", Json::array({{
+                             {"main_url", "https://v3.douyinvod.com/preview.m4a"},
+                             {"video_meta", {{"quality", "medium"}, {"bitrate", 128000}}}
+                         }})}}.dump()}}}}}}}
+    };
+}
+void QishuiProvider() {
+    Fixture q(Provider::Qishui);
+    int guestTokenCount = 0;
+    bool collected = false, appended = false;
+    q.answer = [&](const HttpRequest& r) -> Json {
+        if (r.url.find("/client/token/get/") != r.url.npos) {
+            ++guestTokenCount;
+            return {{"err_no", 0}, {"client_token", "gtok-" + std::to_string(guestTokenCount)}};
+        }
+        if (r.url.find("/feed/mode/") != r.url.npos) {
+            return {{"err_no", 0}, {"data", {{"feed_mode_block", Json::array({{
+                {"title", "Mood"},
+                {"feed_mode", Json::array({{{"entity", {{"feed_mode", {
+                    {"scene_mode", {{"scene_mode_id", "55"}}},
+                    {"text", "Chill"},
+                    {"url_info", "https://p3.douyinpic.com/scene.jpg"}
+                }}}}}}})}
+            }})}}}};
+        }
+        if (r.url.find("/me/playlist/") != r.url.npos) {
+            return {{"err_no", 0}, {"data", {{"has_more", false}, {"playlists", Json::array({
+                {{"playlist", {{"base_info", {{"id", "888"}, {"title", "Liked Songs"}, {"type", 1}, {"owner_id", "77"}}},
+                               {"display_info", {{"url_cover", "https://p3.douyinpic.com/liked.jpg"}}}}}},
+                {{"playlist", {{"base_info", {{"id", "999"}, {"title", "My Mix"}, {"type", 0}, {"owner_id", "77"}}}}}}
+            })}}}};
+        }
+        if (r.url.find("/me/collection/mixed/") != r.url.npos) {
+            return {{"err_no", 0}, {"data", {{"has_more", false}, {"mixed_collections", Json::array()}}}};
+        }
+        if (r.url.find("/playlist/detail/") != r.url.npos) {
+            const auto body = Json::parse(r.body);
+            if (body["cursor"] == "0") {
+                return {{"err_no", 0}, {"data", {{"has_more", true}, {"next_cursor", "c1"},
+                    {"media_entities", Json::array({{{"track_entity", QishuiTrackJson("1001")}}})}}}};
+            }
+            return {{"err_no", 0}, {"data", {{"has_more", false},
+                {"media_entities", Json::array({{{"track_entity", QishuiTrackJson("1002")}}})}}}};
+        }
+        if (r.url.find("/me/recent-played/") != r.url.npos) {
+            return {{"err_no", 0}, {"data", {{"has_more", false}, {"media", Json::array({
+                {{"media", {{"track_entity", QishuiTrackJson("1003")}}}, {"play_start_timestamp", 1700000000}}
+            })}}}};
+        }
+        if (r.url.find("/feed/song-tab/") != r.url.npos) {
+            return {{"err_no", 0}, {"data", {{"has_more", false}, {"items", Json::array({
+                {{"type", "track"}, {"track_entity", QishuiTrackJson("1004")}}
+            })}}}};
+        }
+        if (r.url.find("/search/") != r.url.npos) {
+            Expect(r.headers.count("access-token") && !r.headers.count("cookie"), "qishui search uses access-token");
+            return {{"err_no", 0}, {"data", {{"result_groups", Json::array({
+                {{"id", "tracks"}, {"has_more", false}, {"next_cursor", 1},
+                 {"data", Json::array({{{"entity", {{"track", QishuiTrackJson("1005")}}}}})}}
+            })}}}};
+        }
+        if (r.url.find("/media/collect/") != r.url.npos) { collected = true; return {{"err_no", 0}, {"data", Json::object()}}; }
+        if (r.url.find("/playlist/append/") != r.url.npos) { appended = true; return {{"err_no", 0}, {"data", Json::object()}}; }
+        if (r.url.find("/media/mget/") != r.url.npos) {
+            const auto id = Json::parse(r.body)["media_list"][0]["id"].get<std::string>();
+            Json track = id == "2001" ? QishuiTrackJson("2001", true) :
+                         id == "2002" ? QishuiTrackJson("2002", false, true) :
+                         id == "2003" ? QishuiTrackJson("2003", false, false, "https://evil.test/steal.m4a") :
+                         QishuiTrackJson(id);
+            if (id == "2003") {
+                track["player_info"]["preview"] = Json::object();
+            }
+            return {{"err_no", 0}, {"data", {{"media_list", Json::array({{{"media_id", id}, {"track_entity", track}}})}}}};
+        }
+        if (r.url.find("vod.bytedanceapi.com") != r.url.npos) {
+            return {{"Result", {{"Data", {{"PlayInfoList", Json::array({
+                {{"MainPlayUrl", "https://v3.douyinvod.com/from-playinfo.m4a"}, {"Quality", "higher"}, {"Bitrate", 320000}}
+            })}}}}}};
+        }
+        Expect(false, "unexpected qishui request");
+        return Json::object();
+    };
+    const auto home = q.Run("home");
+    CollectionSchema(home);
+    Expect(home["playlists"].size() == 2 && home["recommendations"].size() == 1 &&
+           home["recommendations"][0]["id"] == "qishui:scene-55" &&
+           home["likedIds"] == Json::array({"qishui:1001", "qishui:1002"}),
+           "Qishui home merges library, scene recommendations, and liked snapshot");
+    const auto pl = q.Run("playlist", {{"id", "888"}, {"offset", 1}, {"limit", 1}});
+    TrackSchema(pl, Provider::Qishui);
+    Expect(pl["tracks"].size() == 1 && pl["tracks"][0]["id"] == "qishui:1002", "Qishui cursor pagination slices cleanly");
+    Expect(q.Run("playlist", {{"id", "scene-55"}})["tracks"][0]["id"] == "qishui:1004", "Qishui scene playlist works");
+    Expect(q.Run("explore")["tracks"][0]["id"] == "qishui:1004", "Qishui explore works");
+    Expect(q.Run("recent")["tracks"][0]["id"] == "qishui:1003", "Qishui recent-played works");
+    Expect(q.Run("favorites")["tracks"].size() == 2, "Qishui favorites resolves liked playlist");
+    Expect(q.Run("like", {{"id", "1001"}, {"value", true}})["liked"] == true && collected, "Qishui like collects track");
+    Expect(q.Run("addToPlaylist", {{"id", "999"}, {"trackId", "1001"}})["ok"] == true && appended, "Qishui addToPlaylist works");
+
+    const auto src = q.Run("resolve", {{"id", "1001"}, {"quality", "hires"}});
+    Expect(src["url"] == "https://v3.douyinvod.com/full.m4a" && src["quality"] == "lossless", "Qishui picks highest lossless video_model");
+    const auto fallbackPreview = q.Run("resolve", {{"id", "2001"}, {"quality", "lossless"}});
+    Expect(fallbackPreview["url"] == "https://v3.douyinvod.com/preview.m4a" && fallbackPreview["quality"] == "standard",
+           "Qishui skips encrypted full stream and falls back to plaintext preview");
+    const auto playInfo = q.Run("resolve", {{"id", "2002"}, {"quality", "high"}});
+    Expect(playInfo["url"] == "https://v3.douyinvod.com/from-playinfo.m4a" && playInfo["quality"] == "high",
+           "Qishui resolves url_player_info PlayInfoList");
+    Error([&] { q.Run("resolve", {{"id", "2003"}, {"quality", "standard"}}); }, "invalid-response");
+
+    const auto lyricsRaw = q.Run("lyrics", {{"id", "1001"}});
+    const auto parsedLyrics = ParseOnlineLyrics(Provider::Qishui, lyricsRaw, 123.0);
+    Expect(parsedLyrics.error.empty() && parsedLyrics.lines.size() == 1 && parsedLyrics.lines[0].translation == "你好",
+           "Qishui lyrics parse KRC and translation natively");
+}
 }  // namespace
 int main(int argc, char** argv) {
     if (argc == 2 && std::string_view(argv[1]) == "--kugou-playback") {
@@ -1784,6 +1926,7 @@ int main(int argc, char** argv) {
     QQ();
     Kugou();
     KugouPlayback();
+    QishuiProvider();
     QQCollections();
     QQHomeAndLikedCollection();
     KugouCatalog();

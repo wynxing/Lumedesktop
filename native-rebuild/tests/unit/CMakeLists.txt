@@ -84,7 +84,7 @@ target_link_libraries(lume-music-provider-test PRIVATE lume-core)
 lume_enable_native_warnings(lume-music-provider-test)
 add_test(NAME lume-music-provider-test COMMAND lume-music-provider-test)
 
-foreach(probe IN ITEMS account http credentials netease_account qq_account kugou_account)
+foreach(probe IN ITEMS account http credentials netease_account qq_account kugou_account qishui_account)
   if(probe STREQUAL "account")
     set(music_auth_test "music_provider_account_test.cpp")
   elseif(probe STREQUAL "http" OR probe STREQUAL "credentials")
