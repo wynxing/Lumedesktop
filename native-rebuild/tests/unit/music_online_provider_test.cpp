@@ -1757,7 +1757,7 @@ void QishuiProvider() {
         }
         if (r.url.find("/playlist/detail/") != r.url.npos) {
             const auto body = Json::parse(r.body);
-            if (body["cursor"] == "0") {
+            if (body["cursor"] == "0" || body["cursor"] == "") {
                 return {{"err_no", 0}, {"data", {{"has_more", true}, {"next_cursor", "c1"},
                     {"media_entities", Json::array({{{"track_entity", QishuiTrackJson("1001")}}})}}}};
             }
