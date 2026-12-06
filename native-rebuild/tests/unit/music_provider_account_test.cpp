@@ -106,59 +106,32 @@ void CredentialErrorContract() {
         session.Shutdown();
     }
 }
-void RuntimePreparationIsLazyAndRetryable() {
-    std::atomic<int> prepares{0}, reads{0};
+void QishuiUsesNativeExecutor() {
     auto options = Fixtures();
-    options.prepareRuntime = [&](const Cancelled& cancelled, const std::function<void(std::string_view)>& phase) {
-        CheckCancelled(cancelled); phase("downloading");
-        if (++prepares == 1) throw std::runtime_error("runtime-download");
-        phase("extracting");
-    };
-    options.load = [](Provider) { return Json{{"saved", "fixture"}}; };
-    options.execute = [&](Provider, Operation operation, Json&, const Cancelled&) {
-        Require(operation == Operation::Refresh, "saved accounts restore after runtime preparation");
-        ++reads; return SignedIn();
+    options.verification = false;
+    std::atomic<int> polls{0};
+    options.execute = [&](Provider provider, Operation op, Json& secrets, const Cancelled&) {
+        if (provider == Provider::Qishui && (op == Operation::Begin || (op == Operation::Poll && ++polls == 1))) {
+            secrets["deviceId"] = "1234567890123456789";
+            Reply reply;
+            reply.status = "authorizing";
+            reply.phase = op == Operation::Begin ? "waiting" : "scanned";
+            reply.qrImage = "data:image/png;base64,ZmFrZS1xcg==";
+            return reply;
+        }
+        return SignedIn();
     };
     MusicProviderAccountSession session(options);
-    State(session); session.DrainNotification();
-    Require(prepares == 0 && reads == 0, "passive state delivery must not download music components");
-    session.HandlePage({"snapshot"});
-    Require(Await([&] { return State(session)["accounts"][3]["error"] == "runtime-download"; }), "download failure reaches all queued restores");
-    session.HandlePage({"snapshot"});
-    Require(prepares == 1 && reads == 0, "remaining providers and repeated snapshots never loop downloads");
-    session.HandlePage({"refresh", Provider::QQ, 1});
+    session.HandlePage({"begin", Provider::Qishui, 1});
+    Json qishui;
     Require(Await([&] {
-        const auto rows = State(session)["accounts"];
-        return std::all_of(rows.begin(), rows.end(), [](const Json& row) { return row["status"] == "signed-in"; });
-    }), "explicit retry prepares runtime and restores every saved account");
-    Require(prepares == 2 && reads == 4, "one explicit retry performs one download and four restores");
+        qishui = State(session)["accounts"][3];
+        return qishui["status"] == "authorizing" &&
+            qishui["qrImage"] == "data:image/png;base64,ZmFrZS1xcg==";
+    }), "Qishui surfaces QR image natively");
+    Require(Await([&] { return State(session)["accounts"][3]["status"] == "signed-in"; }),
+        "Qishui poll confirms signed-in without external runtime");
     session.Shutdown();
-}
-void PreparationDoesNotConsumeQrLifetime() {
-    std::atomic<bool> entered{false}, release{false};
-    std::atomic<int> calls{0};
-    auto options = Fixtures();
-    options.qrLifetime = 80ms; options.pollInterval = 1s;
-    options.prepareRuntime = [&](const Cancelled& cancelled, const std::function<void(std::string_view)>& phase) {
-        phase("downloading"); entered = true;
-        while (!release) { CheckCancelled(cancelled); std::this_thread::sleep_for(1ms); }
-        phase("extracting");
-    };
-    options.execute = [&](Provider, Operation operation, Json&, const Cancelled& cancelled) {
-        CheckCancelled(cancelled); ++calls;
-        Require(operation == Operation::Begin, "QR starts only after preparation"); return Authorizing();
-    };
-    MusicProviderAccountSession session(options);
-    session.HandlePage({"begin", Provider::QQ, 1});
-    Require(Await([&] { return entered.load(); }), "download phase started");
-    std::this_thread::sleep_for(120ms);
-    Require(State(session)["accounts"][1]["phase"] == "downloading" && calls == 0,
-        "component download can outlast the QR lifetime without starting a QR");
-    release = true;
-    Require(Await([&] { return State(session)["accounts"][1]["status"] == "authorizing"; }),
-        "QR receives its full lifetime after component preparation");
-    session.CancelActive(); session.Shutdown();
-    Require(calls == 1, "cancel stops further QR work");
 }
 void ShutdownLogout() {
     std::atomic<bool> entered{false}, cancelled{false};
@@ -760,8 +733,7 @@ int main() {
         PublicProfileLimits();
         InvalidPublicProfile();
         CredentialErrorContract();
-        RuntimePreparationIsLazyAndRetryable();
-        PreparationDoesNotConsumeQrLifetime();
+        QishuiUsesNativeExecutor();
         RefreshProfile();
         PollRetriesTransientFailures();
         PollFailureCapStillEndsTheAttempt();

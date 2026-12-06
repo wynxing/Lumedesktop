@@ -1,7 +1,12 @@
+#include "apps/shell/music_provider_account_session.h"
 #include "core/music/music_host_protocol.h"
 #include "core/music/music_model.h"
 #include "core/settings/json_settings_codec.h"
 #include "core/window/screen_fit.h"
+#include "platform/windows/music_online_provider.h"
+#include "platform/windows/music_provider_http.h"
+#include "core/music/music_online_lyrics.h"
+
 #include "platform/windows/music_host_client.h"
 #include "platform/windows/organizer/organizer_icon_client.h"
 
@@ -88,6 +93,104 @@ void TestMusicProtocol() {
            "a command without the required fields is rejected");
 }
 
+void TestNativeMusicProviders() {
+    using namespace lume::music::auth;
+    const auto guard = CreateQishuiGuard();
+    Expect(guard.guardKey.find("-----BEGIN PRIVATE KEY-----") != std::string::npos && !guard.csr.empty(),
+           "CNG generates Qishui ECDSA P-256 key and PKCS#10 CSR");
+    const auto sig = SignQishuiTicketGuard(guard.guardKey, "ticket=t&path=/api/luna/v1/platform/me/info/&timestamp=1");
+    Expect(sig.size() > 8 && static_cast<unsigned char>(sig[0]) == 0x30,
+           "CNG signs ticket-guard request in ASN.1 DER format");
+
+    Json secrets = Json::object();
+    const std::string qrB64 = Base64("png");
+    int polls = 0;
+    auto authTransport = [&](const HttpRequest& r, const Cancelled&) -> HttpResponse {
+        Expect(ValidHttpRequest(r), "Qishui auth route passes fixed policy");
+        if (r.url.find("/oauth/get_qrcode/") != std::string::npos)
+            return {200, Json{{"data", {{"token", "t1"}, {"qrcode", qrB64}}}}.dump(), "application/json", {}, {}};
+        if (r.url.find("/oauth/check_qrcode/") != std::string::npos) {
+            if (++polls == 1) return {200, Json{{"data", {{"status", "scanned"}}}}.dump(), "application/json", {}, {}};
+            return {200, Json{{"data", {{"status", "confirmed"}, {"code", "c1"}}}}.dump(), "application/json", {}, {}};
+        }
+        if (r.url.find("/access/code/get/") != std::string::npos)
+            return {200, Json{{"err_no", 0}, {"data", {{"access_code", "ac1"}, {"open_id", "oid1"}, {"expires_time", 7200}}}}.dump(), "application/json", {}, {}};
+        if (r.url.find("/passport/open/get_access_ticket/") != std::string::npos) {
+            const std::string srv = Base64(Json{{"ticket", "tk1"}, {"ts_sign", "ts1"}, {"client_cert", "cert1"}}.dump());
+            return {200, Json{{"err_no", 0}}.dump(), "application/json", {}, {}, {{"bd-ticket-guard-server-data", srv}}};
+        }
+        return {200, Json{{"err_no", 0}, {"data", {{"my_info", {{"id", "77"}, {"nickname", "V2Qishui"}, {"is_vip", true}}}}}}.dump(), "application/json", {}, {}};
+    };
+    const auto beginReply = RunQishui(Operation::Begin, secrets, {}, authTransport);
+    Expect(beginReply.status == "authorizing" && beginReply.phase == "waiting" &&
+           beginReply.qrImage == "data:image/png;base64," + qrB64, "Qishui native QR begin works");
+    Expect(RunQishui(Operation::Poll, secrets, {}, authTransport).phase == "scanned", "Qishui native poll scanned");
+    const auto signedReply = RunQishui(Operation::Poll, secrets, {}, authTransport);
+    Expect(signedReply.status == "signed-in" && signedReply.userId == "77" && signedReply.displayName == "V2Qishui",
+           "Qishui native poll completes ticket-guard sign-in");
+
+    auto onlineTransport = [&](const HttpRequest& r, const Cancelled&) -> HttpResponse {
+        Expect(ValidHttpRequest(r), "Qishui online route passes fixed policy");
+        if (r.url.find("/client/token/get/") != std::string::npos)
+            return {200, Json{{"err_no", 0}, {"client_token", "guest-tok"}}.dump(), "application/json", {}, {}};
+        if (r.url.find("/search/") != std::string::npos) {
+            return {200, Json{{"err_no", 0}, {"data", {{"result_groups", Json::array({
+                {{"id", "tracks"}, {"has_more", false}, {"next_cursor", 1}, {"data", Json::array({
+                    {{"entity", {{"track", {{"base_info", {{"id", "999"}, {"name", "QishuiSong"}, {"duration_ms", 120000}}},
+                        {"related_info", {{"artist_links", Json::array({{{"id", "1"}, {"name", "QArtist"}}})}, {"album_link", {{"id", "2"}, {"name", "QAlbum"}}}}},
+                        {"display_info", {{"cover_url", {{"urls", Json::array({"https://p3.douyinpic.com/c.jpg"})}}}}}}}}}}
+                })}}
+            })}}}}.dump(), "application/json", {}, {}};
+        }
+        return {200, Json{{"err_no", 0}, {"data", {{"media_list", Json::array({{
+            {"media_id", "999"},
+            {"track_entity", {
+                {"base_info", {{"id", "999"}, {"name", "QishuiSong"}, {"duration_ms", 120000}}},
+                {"display_info", {{"lyric_info", {{"lyric_entity", {{"type", "lrc"}, {"content", "[00:01.00]Native Qishui"}}}}}}},
+                {"player_info", {{"full", {{"video_model_info", {{"video_model", Json{{"video_list", Json::array({
+                    {{"main_url", "https://v3.douyinvod.com/play.m4a"}, {"video_meta", {{"quality", "lossless"}, {"bitrate", 900000}}}}
+                })}}.dump()}}}}}}}
+            }}
+        }})}}}}.dump(), "application/json", {}, {}};
+    };
+    const auto searchRes = lume::music::online::Execute(Provider::Qishui, "search",
+        {{"query", "test"}, {"limit", 5}}, Json::object(), {}, onlineTransport);
+    Expect(searchRes.at("tracks").size() == 1 && searchRes.at("tracks")[0]["id"] == "qishui:999",
+           "Qishui guest search runs natively");
+    const auto audioRes = lume::music::online::Execute(Provider::Qishui, "resolve",
+        {{"id", "999"}, {"quality", "lossless"}}, Json::object(), {}, onlineTransport);
+    Expect(audioRes.at("url") == "https://v3.douyinvod.com/play.m4a" && audioRes.at("quality") == "lossless",
+           "Qishui audio resolve runs natively");
+    const auto rawLyrics = lume::music::online::Execute(Provider::Qishui, "lyrics",
+        {{"id", "999"}}, Json::object(), {}, onlineTransport);
+    const auto parsedLyrics = lume::music::ParseOnlineLyrics(Provider::Qishui, rawLyrics, 120.0);
+    Expect(parsedLyrics.error.empty() && parsedLyrics.lines.size() == 1 &&
+           parsedLyrics.lines[0].fullText == "Native Qishui", "Qishui lyrics resolve and parse natively");
+
+    lume::shell::MusicProviderAccountOptions options;
+    options.load = [](Provider) { return Json::object(); };
+    options.save = [](Provider, const Json&) {};
+    options.clear = [](Provider) {};
+    options.execute = [&](Provider, Operation o, Json& s, const Cancelled& c) {
+        return RunQishui(o, s, c, authTransport);
+    };
+    lume::shell::MusicProviderAccountSession session(options);
+    session.HandlePage({"begin", Provider::Qishui, 1});
+    bool reachedAuthorizing = false;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while (std::chrono::steady_clock::now() < deadline) {
+        const auto text = session.State();
+        const auto state = Json::parse(text.begin(), text.end());
+        const auto& qishui = state.at("accounts").at(3);
+        if (qishui.at("status") == "authorizing") {
+            reachedAuthorizing = true;
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    Expect(reachedAuthorizing, "account session completes qishui begin natively");
+    session.Shutdown();
+}
 void TestInProcessMusicHost() {
     lume::music::MusicHostClient client({});
     Expect(!client.Running(), "a new host client is stopped");
@@ -219,6 +322,7 @@ int main() {
     TestScreenFit();
     TestMusicModel();
     TestMusicProtocol();
+    TestNativeMusicProviders();
     TestInProcessMusicHost();
     TestStuckIconExtract();
     if (RunMarkdownOpenccTests() != 0) return 1;

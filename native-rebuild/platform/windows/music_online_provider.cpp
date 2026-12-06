@@ -16,7 +16,9 @@
 #include <deque>
 #include <limits>
 #include <mutex>
+#include <optional>
 #include <set>
+#include <tuple>
 
 namespace lume::music::online {
 namespace {
@@ -189,6 +191,8 @@ std::string Id(const Json& args, const char* key, Provider provider, bool track 
             return c >= 'a' && c <= 'f' ? static_cast<char>(c - 32) : c;
         });
     }
+    if (provider == Provider::Qishui && track &&
+        (id.size() > 30 || !Token(id, true))) Fail();
     return id;
 }
 std::string InputText(const Json& args, const char* field, std::size_t max) {
@@ -223,11 +227,19 @@ std::string Https(std::string url, Provider provider, bool media = false) {
             host[host.size() - domain.size() - 1] == '.');
     };
     const bool allowed = provider == Provider::Netease ? suffix("music.126.net") :
-        provider == Provider::QQ ? suffix("qq.com") || suffix("qqmusic.com") : suffix("kugou.com");
+        provider == Provider::QQ ? suffix("qq.com") || suffix("qqmusic.com") :
+        provider == Provider::Qishui ? (suffix("365yg.com") || suffix("douyinvod.com") || suffix("douyinscdn.com") ||
+            suffix("bytefcdn.com") || suffix("bytecdn.cn") || suffix("byteicdn.com") || suffix("ibytedtos.com") ||
+            suffix("pstatp.com") || suffix("snssdk.com") || suffix("bytedance.com") || suffix("bytedanceapi.com") ||
+            suffix("bytetos.com") || suffix("volcvideo.com") || suffix("volccdn.com") || suffix("volces.com") ||
+            suffix("volcengineapi.com") || suffix("douyin.com") || suffix("qishui.com") || suffix("zijieapi.com") ||
+            suffix("zjcdn.com")) :
+        suffix("kugou.com");
     if (media && !allowed) return {};
     // Artwork is provider-controlled, but private/literal hosts and credentials are never accepted.
     if (!media && !allowed && !(provider == Provider::QQ && suffix("gtimg.cn")) &&
-        !(provider == Provider::Kugou && suffix("kgimg.com"))) return {};
+        !(provider == Provider::Kugou && suffix("kgimg.com")) &&
+        !(provider == Provider::Qishui && (suffix("douyinpic.com") || suffix("byteimg.com")))) return {};
     return url;
 }
 Json Page() {
@@ -332,6 +344,8 @@ Json DeviceFields(Provider provider,const Json& secrets) {
         for(const auto* key:{"KUGOU_API_GUID","KUGOU_API_MID","KUGOU_API_DEV","KUGOU_API_MAC",
             "KUGOU_API_WEBGL","KUGOU_API_PLATFORM","dfid","dfidTriedAt"})
             if(secrets.contains(key))result[key]=secrets[key];
+    } else if(provider==Provider::Qishui) {
+        if(secrets.contains("deviceId"))result["deviceId"]=secrets["deviceId"];
     }
     return result;
 }
@@ -468,11 +482,13 @@ struct Context {
             !Token(Text(secrets, {"/credential/uin"}), true))) Fail("expired");
         if (provider == Provider::Kugou && (Text(secrets, {"/token"}).empty() ||
             !Token(Text(secrets, {"/userid"}), true))) Fail("expired");
+        if (provider == Provider::Qishui && !auth::HasQishuiAuth(secrets)) Fail("expired");
     }
     std::string User() {
         Auth();
         if (provider == Provider::QQ) return Text(secrets, {"/credential/uin"});
         if (provider == Provider::Kugou) return Text(secrets, {"/userid"});
+        if (provider == Provider::Qishui) return Text(secrets, {"/userId"});
         if (!leasedUserId.empty()) return leasedUserId;
         const auto profile = N("/api/nuser/account/get", Json::object());
         const auto id = Text(profile, {"/profile/userId", "/account/id"});
@@ -563,9 +579,33 @@ struct Context {
         if (Number(result, {"/status"}, 1) == 0) Fail("service");
         return result;
     }
+    std::string QImage(const Json& raw) const {
+        if (raw.is_string()) return raw.get<std::string>();
+        if (!raw.is_object()) return {};
+        std::string url;
+        const auto& urls = At(raw, "/urls");
+        if (urls.is_array()) {
+            for (const auto& item : urls) {
+                if (item.is_string() && !item.get_ref<const std::string&>().empty()) {
+                    url = item.get<std::string>();
+                    break;
+                }
+            }
+        }
+        if (url.empty()) return {};
+        const auto uri = Text(raw, {"/uri"}, 1024);
+        const auto prefix = Text(raw, {"/template_prefix"}, 128);
+        if (!uri.empty() && url.back() == '/') {
+            url += uri;
+            if (!prefix.empty()) url += "~" + prefix + "-image.image";
+        }
+        return url;
+    }
     Json Track(const Json& wrapped) {
         const Json* raw = &wrapped;
-        for (const auto* path : {"/track_info", "/songInfo", "/songinfo", "/song"})
+        for (const auto* path : {"/track_entity", "/entity/media/track_entity",
+                                 "/media/track_entity", "/entity/track", "/track_info",
+                                 "/songInfo", "/songinfo", "/song"})
             if (At(wrapped, path).is_object()) { raw = &At(wrapped, path); break; }
         const auto& j = *raw;
         std::string id, title, artist, album, art;
@@ -602,6 +642,13 @@ struct Context {
                 extra["formats"] = {{"hires", Number(j, {"/file/size_hires"}) > 0},
                     {"lossless", Number(j, {"/file/size_flac"}) > 0},
                     {"high", Number(j, {"/file/size_320mp3"}) > 0}};
+        } else if (provider == Provider::Qishui) {
+            id = Text(j, {"/base_info/id", "/id"});
+            title = Text(j, {"/base_info/name", "/name"}, 1024);
+            artist = Artists(j, {"/related_info/artist_links", "/base_info/song_maker_team/composers"});
+            album = Text(j, {"/related_info/album_link/name"}, 1024);
+            art = QImage(At(j, "/display_info/cover_url"));
+            duration = Number(j, {"/base_info/duration_ms"}) / 1000.0;
         } else {
             id = Text(j, {"/FileHash", "/fileHash", "/hash", "/Hash", "/audio_hash",
                 "/audio_info/hash", "/audio_info/hash_128"});
@@ -645,7 +692,7 @@ struct Context {
             {"artwork", artwork}, {"duration", duration}, {"source", "online:" + stable},
             {"vipRequired", VipRequired(wrapped, j, provider)}};
         if (!membershipBadge.empty()) track["membershipBadge"] = membershipBadge;
-        if (provider == Provider::QQ || provider == Provider::Kugou) {
+        if (provider == Provider::QQ || provider == Provider::Kugou || provider == Provider::Qishui) {
             extra["title"] = title; extra["artist"] = artist; extra["album"] = album;
             extra["duration"] = duration;
             Remember(scope + "track:" + id, std::move(extra));
@@ -680,7 +727,9 @@ struct Context {
             return nullptr;
         }
     }
-    Json Collection(const Json& j, bool owned = false, std::string type = "playlist") {
+    Json Collection(const Json& input, bool owned = false, std::string type = "playlist") {
+        const Json& j = (provider == Provider::Qishui && At(input, "/playlist").is_object())
+            ? At(input, "/playlist") : input;
         std::string id, title, art, description;
         Json extra = Json::object();
         if (provider == Provider::Netease) {
@@ -698,6 +747,14 @@ struct Context {
                 art = "https://y.gtimg.cn/music/photo_new/T002R300x300M000" + albumMid + ".jpg";
             extra = {{"dissId", Number(j, {"/disstid", "/dissid", "/tid"})},
                 {"dirId", Number(j, {"/dirid"})}, {"owned", owned}};
+        } else if (provider == Provider::Qishui) {
+            id = Text(j, {"/base_info/id"});
+            title = Text(j, {"/base_info/title", "/base_info/name"}, 1024);
+            art = QImage(type == "artist" ? At(j, "/base_info/url_avatar") : At(j, "/display_info/url_cover"));
+            description = Text(j, {"/base_info/desc", "/base_info/intro"}, 65536);
+            auto ownerId = Text(j, {"/base_info/owner_id"});
+            if (ownerId.empty()) ownerId = Text(j, {"/relation_info/owner/id"});
+            extra = {{"ownerId", ownerId}, {"owned", owned}, {"type", type}};
         } else {
             if (Number(j, {"/source"}) == 2 || j.contains("musiclib_id")) type = "album";
             id = type == "album" ? Text(j, {"/musiclib_id", "/album_id", "/list_create_listid"}) :
@@ -710,7 +767,8 @@ struct Context {
                 {"type", type}};
         }
         id = Id(Json{{"id", id}}, "/id", provider, false);
-        description = Plain(Text(j, {"/description", "/desc", "/intro"}, 65536), 2000);
+        if (description.empty()) description = Plain(Text(j, {"/description", "/desc", "/intro"}, 65536), 2000);
+        else description = Plain(description, 2000);
         title = Plain(title, 1024);
         if (title.find_first_not_of(' ') == title.npos) Fail();
         if (provider != Provider::Netease) {
@@ -719,7 +777,8 @@ struct Context {
             if (owned || !Flag(existing, "/owned")) Remember(scope + "collection:" + id, extra);
             if (owned && ((provider == Provider::QQ && Number(extra, {"/dirId"}) == 201) ||
                 (provider == Provider::Kugou && type == "playlist" && !j.contains("musicLibId") &&
-                    Number(extra, {"/listId"}) == 2))) {
+                    Number(extra, {"/listId"}) == 2) ||
+                (provider == Provider::Qishui && Number(j, {"/base_info/type"}) == 1))) {
                 auto liked = extra;
                 liked["id"] = id;
                 if (provider == Provider::Kugou) liked["global_collection_id"] = id;
@@ -731,7 +790,8 @@ struct Context {
         Json collection = {{"id", id}, {"providerId", auth::Name(provider)}, {"type", type},
             {"title", title}, {"artwork", artwork}, {"owned", owned},
             {"description", description}};
-        if (provider == Provider::QQ && owned && Number(extra, {"/dirId"}) == 201)
+        if ((provider == Provider::QQ && owned && Number(extra, {"/dirId"}) == 201) ||
+            (provider == Provider::Qishui && owned && Number(j, {"/base_info/type"}) == 1))
             collection["isLiked"] = true;
         return collection;
     }
@@ -1576,9 +1636,453 @@ struct Context {
         } else Fail("unsupported");
         return page;
     }
+
+    Json QsCall(const char* path, const Json& body = Json::object(), bool requireAuth = false) {
+        return auth::QishuiPlatformRequest(path, body, requireAuth, secrets, cancelled, Exchange());
+    }
+    Json QsLiked() {
+        Auth();
+        const auto cached = Recall(scope + "likedCollection");
+        if (!cached.empty() && !Text(cached, {"/id"}).empty()) return cached;
+        std::string cursor;
+        std::set<std::string> seen;
+        for (int batch = 0; batch < 20; ++batch) {
+            if (!seen.insert(cursor).second) Fail("invalid-response");
+            const auto data = QsCall("/me/playlist/", {{"count", 100}, {"cursor", cursor}}, true);
+            const auto& rows = List(data, {"/playlists", "/playlist_list"});
+            for (const auto& row : rows) {
+                const auto& pl = At(row, "/playlist").is_object() ? At(row, "/playlist") : row;
+                if (Number(pl, {"/base_info/type"}) == 1 && !Text(pl, {"/base_info/id"}).empty()) {
+                    (void)Collection(pl, true);
+                    return Recall(scope + "likedCollection");
+                }
+            }
+            if (!Flag(data, "/has_more")) Fail("unavailable");
+            cursor = Text(data, {"/next_cursor"}, 512);
+            if (cursor.empty()) Fail("invalid-response");
+        }
+        Fail("unavailable");
+    }
+    Json QsLikedIds() {
+        const auto liked = QsLiked();
+        const auto playlistId = Text(liked, {"/id"});
+        const auto ownerId = Text(liked, {"/ownerId"});
+        if (playlistId.empty()) Fail("unavailable");
+        Json ids = Json::array();
+        std::set<std::string> seenIds, seenCursors;
+        std::string cursor;
+        int totalRows = 0;
+        for (int batch = 0; batch < 100; ++batch) {
+            if (!seenCursors.insert(cursor).second) Fail("unsupported");
+            const auto data = QsCall("/playlist/detail/",
+                {{"playlist_id", playlistId}, {"owner_id", ownerId}, {"count", 100},
+                 {"cursor", cursor}, {"type", 1}}, true);
+            const auto& rows = List(data, {"/media_entities", "/media_list"});
+            totalRows += static_cast<int>(rows.size());
+            if (rows.size() > 100 || totalRows > 10000) Fail("unsupported");
+            for (const auto& row : rows) {
+                auth::CheckCancelled(cancelled);
+                const Json* track = &row;
+                for (const auto* path : {"/track_entity", "/entity/media/track_entity", "/media/track_entity", "/entity/track"})
+                    if (At(row, path).is_object()) { track = &At(row, path); break; }
+                const auto rawId = Text(*track, {"/base_info/id", "/id"});
+                std::string id;
+                try { id = "qishui:" + Id(Json{{"id", rawId}}, "/id", Provider::Qishui); }
+                catch (const std::runtime_error&) { continue; }
+                if (seenIds.insert(id).second) ids.push_back(std::move(id));
+            }
+            if (!Flag(data, "/has_more") || rows.empty()) return ids;
+            cursor = Text(data, {"/next_cursor"}, 512);
+            if (cursor.empty()) Fail("invalid-response");
+        }
+        Fail("unsupported");
+    }
+    Json QsMediaGet(const std::string& id) {
+        const auto data = QsCall("/media/mget/",
+            {{"media_list", Json::array({{{"id", id}, {"type", "track"}}})},
+             {"card_context", Json::object()}}, auth::HasQishuiAuth(secrets));
+        const auto& list = List(data, {"/media_list"});
+        for (const auto& item : list) {
+            const auto mid = Text(item, {"/media_id", "/track_entity/base_info/id"});
+            if (mid == id && At(item, "/track_entity").is_object()) return At(item, "/track_entity");
+        }
+        Fail("unavailable");
+    }
+    Json QsRecent() {
+        Auth();
+        auto page = Page();
+        std::string cursor;
+        std::set<std::string> seenCursors, seenTracks;
+        int consumed = 0;
+        for (int batch = 0; batch < 200; ++batch) {
+            if (!seenCursors.insert(cursor).second) Fail("invalid-response");
+            const auto data = QsCall("/me/recent-played/",
+                {{"count", 100}, {"cursor", cursor}, {"media_type", "track"}, {"scene", "me_tab"}}, true);
+            const bool upstreamMore = Flag(data, "/has_more");
+            const auto& rows = At(data, "/media");
+            if (!rows.is_array()) {
+                if (upstreamMore) Fail("invalid-response");
+                return page;
+            }
+            for (const auto& row : rows) {
+                if (!At(row, "/media/track_entity").is_object()) continue;
+                auto track = SafeTrack(At(row, "/media"));
+                if (track.is_null() || !seenTracks.insert(track["id"].get<std::string>()).second) continue;
+                if (consumed >= offset && page["tracks"].size() < static_cast<std::size_t>(limit))
+                    page["tracks"].push_back(std::move(track));
+                ++consumed;
+            }
+            const bool more = consumed > offset + static_cast<int>(page["tracks"].size()) || upstreamMore;
+            if (!upstreamMore || page["tracks"].size() >= static_cast<std::size_t>(limit)) {
+                page["more"] = more && !page["tracks"].empty();
+                return page;
+            }
+            cursor = Text(data, {"/next_cursor"}, 512);
+            if (cursor.empty()) Fail("invalid-response");
+        }
+        Fail("invalid-response");
+    }
+    Json QsFeedTab(std::optional<std::int64_t> sceneModeId) {
+        const auto nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count();
+        const int batchCount = std::min(limit, 50);
+        const int requestNumber = offset / std::max(1, batchCount) + 1;
+        Json feedPref = {
+            {"scene_mode_id", nullptr},
+            {"scene_mode_select_time", nullptr},
+            {"preference_mode", nullptr},
+            {"total_request_count", requestNumber},
+            {"preference_mode_request_count", requestNumber},
+            {"current_mode_request_count", requestNumber}
+        };
+        if (sceneModeId.has_value()) {
+            feedPref["scene_mode_id"] = *sceneModeId;
+            feedPref["scene_mode_select_time"] = nowMs;
+        }
+        const auto data = QsCall("/feed/song-tab/", {
+            {"played_media", Json::array()},
+            {"is_first_request", offset == 0},
+            {"with_client_cache", offset != 0},
+            {"is_did_first_request", false},
+            {"count", batchCount},
+            {"feed_preference", std::move(feedPref)}
+        }, auth::HasQishuiAuth(secrets));
+        const auto& items = List(data, {"/items"});
+        auto page = Page();
+        std::set<std::string> seen;
+        for (const auto& item : items) {
+            const auto type = Text(item, {"/type"});
+            if (!type.empty() && type != "track") continue;
+            auto track = SafeTrack(item);
+            if (!track.is_null() && seen.insert(track["id"].get<std::string>()).second) {
+                if (page["tracks"].size() < static_cast<std::size_t>(limit))
+                    page["tracks"].push_back(std::move(track));
+            }
+        }
+        page["more"] = Flag(data, "/has_more") && !page["tracks"].empty();
+        return page;
+    }
+    Json QsPlaylist(const std::string& id) {
+        if (id == "recent-played") return QsRecent();
+        if (id.rfind("scene-", 0) == 0) {
+            const auto sceneDigits = id.substr(6);
+            if (sceneDigits.empty() || sceneDigits.size() > 16 || !Token(sceneDigits, true)) Fail();
+            return QsFeedTab(std::stoll(sceneDigits));
+        }
+        if (id.size() > 30 || !Token(id, true)) Fail();
+        const auto meta = Recall(scope + "collection:" + id);
+        const auto ownerId = Text(meta, {"/ownerId"});
+        auto page = Page();
+        std::string cursor = "0";
+        std::set<std::string> seenCursors, seenTracks;
+        int consumed = 0;
+        for (int batch = 0; batch < 200; ++batch) {
+            if (!seenCursors.insert(cursor).second) Fail("invalid-response");
+            const auto data = QsCall("/playlist/detail/",
+                {{"playlist_id", id}, {"owner_id", ownerId}, {"count", 100},
+                 {"cursor", cursor}, {"type", nullptr}}, auth::HasQishuiAuth(secrets));
+            const auto& rows = List(data, {"/media_entities", "/media_list"});
+            const bool upstreamMore = Flag(data, "/has_more");
+            for (const auto& row : rows) {
+                auto track = SafeTrack(row);
+                if (track.is_null() || !seenTracks.insert(track["id"].get<std::string>()).second) continue;
+                if (consumed >= offset && page["tracks"].size() < static_cast<std::size_t>(limit))
+                    page["tracks"].push_back(std::move(track));
+                ++consumed;
+            }
+            const bool more = consumed > offset + static_cast<int>(page["tracks"].size()) || upstreamMore;
+            if (!upstreamMore || page["tracks"].size() >= static_cast<std::size_t>(limit)) {
+                page["more"] = more && !page["tracks"].empty();
+                return page;
+            }
+            cursor = Text(data, {"/next_cursor"}, 512);
+            if (rows.empty() || cursor.empty()) Fail("invalid-response");
+        }
+        Fail("invalid-response");
+    }
+    static int QsQualityRank(std::string_view q) {
+        if (q == "hires") return 3;
+        if (q == "lossless") return 2;
+        if (q == "high") return 1;
+        return 0;
+    }
+    static std::string QsNormalizeQuality(std::string_view raw) {
+        if (raw == "hi_res" || raw == "hires") return "hires";
+        if (raw == "lossless") return "lossless";
+        if (raw == "higher" || raw == "highest" || raw == "high") return "high";
+        return "standard";
+    }
+    static bool QsEncryptedItem(const Json& item) {
+        if (!item.is_object()) return true;
+        if (Flag(item, "/encrypt_info/encrypt") || !Text(item, {"/encrypt_info/encrypt", "/encrypt_info/spade_a", "/PlayAuth"}).empty())
+            return true;
+        if (Flag(item, "/Encrypt") || Number(item, {"/Encrypt"}, 0) != 0) return true;
+        return false;
+    }
+    Json QsResolve(const std::string& id, const std::string& requested) {
+        const auto track = QsMediaGet(id);
+        const auto& player = At(track, "/player_info");
+        if (!player.is_object()) Fail("unavailable");
+        const int targetRank = QsQualityRank(requested);
+        struct Candidate {
+            std::string url;
+            std::string quality;
+            std::int64_t bitrate;
+        };
+        for (const char* variant : {"full", "preview"}) {
+            const auto& info = At(player, (std::string("/") + variant + "/video_model_info").c_str());
+            if (!info.is_object()) continue;
+            std::vector<Candidate> candidates;
+            bool skippedUntrusted = false;
+            auto addCandidate = [&](const std::string& rawUrl, const std::string& q, std::int64_t br) {
+                const auto trusted = Https(rawUrl, Provider::Qishui, true);
+                if (!trusted.empty()) candidates.push_back({trusted, QsNormalizeQuality(q), std::max<std::int64_t>(0, br)});
+                else skippedUntrusted = true;
+            };
+            const auto& videoModel = At(info, "/video_model");
+            if (!videoModel.is_null()) {
+                Json parsedModel;
+                if (videoModel.is_string()) {
+                    bool tooDeep = false;
+                    parsedModel = Json::parse(videoModel.get_ref<const std::string&>(),
+                        [&](int depth, Json::parse_event_t, Json&) {
+                            if (depth > 16) { tooDeep = true; return false; }
+                            return true;
+                        }, false);
+                    if (tooDeep || !parsedModel.is_object()) Fail("invalid-response");
+                } else if (videoModel.is_object()) {
+                    parsedModel = videoModel;
+                } else Fail("invalid-response");
+                const auto& list = At(parsedModel, "/video_list");
+                if (list.is_array()) {
+                    for (const auto& item : list) {
+                        const auto mainUrl = Text(item, {"/main_url"}, 8192);
+                        if (QsEncryptedItem(item) || mainUrl.empty()) continue;
+                        addCandidate(mainUrl, Text(item, {"/video_meta/quality"}), Number(item, {"/video_meta/bitrate"}));
+                    }
+                }
+            }
+            const auto urlPlayerInfo = Text(info, {"/url_player_info"}, 8192);
+            if (candidates.empty() && !urlPlayerInfo.empty()) {
+                const auto playInfoUrl = Https(urlPlayerInfo, Provider::Qishui, true);
+                if (playInfoUrl.empty()) {
+                    skippedUntrusted = true;
+                } else {
+                    const auto res = Http({Provider::Qishui, "GET", playInfoUrl,
+                        {{"user-agent", "LunaOpenSDK/1.0.10"}}, {}, MaxResponse});
+                    const Json* list = nullptr;
+                    for (const char* p : {"/Result/Data/PlayInfoList", "/data/PlayInfoList", "/PlayInfoList"}) {
+                        if (At(res, p).is_array()) { list = &At(res, p); break; }
+                    }
+                    if (!list) Fail("invalid-response");
+                    for (const auto& item : *list) {
+                        const auto mainUrl = Text(item, {"/MainPlayUrl"}, 8192);
+                        if (QsEncryptedItem(item) || mainUrl.empty()) continue;
+                        addCandidate(mainUrl, Text(item, {"/Quality"}), Number(item, {"/Bitrate"}));
+                    }
+                }
+            }
+            if (candidates.empty()) {
+                if (skippedUntrusted) Fail("invalid-response");
+                continue;
+            }
+            const Candidate* bestAllowed = nullptr;
+            const Candidate* bestOverall = nullptr;
+            for (const auto& c : candidates) {
+                const int r = QsQualityRank(c.quality);
+                if (!bestOverall || r > QsQualityRank(bestOverall->quality) ||
+                    (r == QsQualityRank(bestOverall->quality) && c.bitrate > bestOverall->bitrate)) {
+                    bestOverall = &c;
+                }
+                if (r <= targetRank && (!bestAllowed || r > QsQualityRank(bestAllowed->quality) ||
+                    (r == QsQualityRank(bestAllowed->quality) && c.bitrate > bestAllowed->bitrate))) {
+                    bestAllowed = &c;
+                }
+            }
+            const auto& chosen = *(bestAllowed ? bestAllowed : bestOverall);
+            return AudioSource(chosen.url, chosen.quality, chosen.bitrate);
+        }
+        Fail("unavailable");
+    }
+    Json Qishui(std::string_view action, const Json& args) {
+        auto page = Page();
+        if (action == "home") {
+            if (offset == 0) {
+                const auto modesData = QsCall("/feed/mode/", Json::object(), auth::HasQishuiAuth(secrets));
+                const auto& blocks = List(modesData, {"/feed_mode_block"});
+                std::set<std::string> seenRecs;
+                for (const auto& block : blocks) {
+                    const auto blockTitle = Plain(Text(block, {"/title"}, 512), 256);
+                    const auto& modes = At(block, "/feed_mode");
+                    if (!modes.is_array()) continue;
+                    for (const auto& item : modes) {
+                        const auto& mode = At(item, "/entity/feed_mode");
+                        const auto sceneId = Text(mode, {"/scene_mode/scene_mode_id"}, 32);
+                        const auto modeTitle = Plain(Text(mode, {"/text"}, 512), 512);
+                        if (sceneId.empty() || !Token(sceneId, true) || modeTitle.empty()) continue;
+                        const auto stableId = "qishui:scene-" + sceneId;
+                        if (!seenRecs.insert(stableId).second) continue;
+                        auto artwork = Https(QImage(At(mode, "/url_info")), Provider::Qishui);
+                        if (artwork.size() > 2048) artwork.clear();
+                        page["recommendations"].push_back({
+                            {"id", stableId}, {"providerId", "qishui"}, {"type", "playlist"},
+                            {"title", modeTitle}, {"artwork", artwork}, {"owned", false},
+                            {"description", blockTitle}
+                        });
+                        if (page["recommendations"].size() == 100) break;
+                    }
+                    if (page["recommendations"].size() == 100) break;
+                }
+            }
+            if (auth::HasQishuiAuth(secrets)) {
+                std::vector<Json> collections;
+                std::set<std::string> seenCollections;
+                for (const auto& [path, field, owned] : std::vector<std::tuple<const char*, const char*, bool>>{
+                         {"/me/playlist/", "playlists", true},
+                         {"/me/collection/mixed/", "mixed_collections", false}}) {
+                    std::string cursor;
+                    std::set<std::string> seenCursors;
+                    for (int batch = 0; batch < 20; ++batch) {
+                        if (!seenCursors.insert(cursor).second) Fail("invalid-response");
+                        Json reqBody = {{"count", 100}, {"cursor", cursor}};
+                        if (std::string_view(path) == "/me/collection/mixed/")
+                            reqBody["item_types"] = Json::array({"playlist"});
+                        const auto data = QsCall(path, reqBody, true);
+                        const Json* rows = nullptr;
+                        const std::string fieldPtr = std::string("/") + field;
+                        if (At(data, fieldPtr.c_str()).is_array()) rows = &At(data, fieldPtr.c_str());
+                        else if (std::string_view(path) == "/me/playlist/" && At(data, "/playlist_list").is_array())
+                            rows = &At(data, "/playlist_list");
+                        if (!rows) Fail("invalid-response");
+                        for (const auto& row : *rows) {
+                            auto col = SafeCollection(row, owned);
+                            if (!col.is_null() && seenCollections.insert(col["id"].get<std::string>()).second) {
+                                collections.push_back(std::move(col));
+                                if (collections.size() >= kMaxLibraryCollections) break;
+                            }
+                        }
+                        if (collections.size() >= kMaxLibraryCollections || !Flag(data, "/has_more")) break;
+                        cursor = Text(data, {"/next_cursor"}, 512);
+                        if (cursor.empty() || rows->empty()) Fail("invalid-response");
+                    }
+                }
+                for (std::size_t i = static_cast<std::size_t>(offset);
+                     i < collections.size() && page["playlists"].size() < static_cast<std::size_t>(limit); ++i) {
+                    page["playlists"].push_back(std::move(collections[i]));
+                }
+                page["more"] = offset + static_cast<int>(page["playlists"].size()) < static_cast<int>(collections.size());
+            }
+            return page;
+        }
+        if (action == "explore") return QsFeedTab(std::nullopt);
+        if (action == "favorites") {
+            const auto liked = QsLiked();
+            return QsPlaylist(Text(liked, {"/id"}));
+        }
+        if (action == "recent") return QsRecent();
+        if (action == "playlist") return QsPlaylist(Id(args, "/id", provider, false));
+        if (action == "search") {
+            const auto query = InputText(args, "/query", 512);
+            const auto searchId = auth::RandomHex(16);
+            std::int64_t cursor = offset;
+            std::set<std::string> seen;
+            bool more = false;
+            for (int batch = 0; batch < 10 && page["tracks"].size() < static_cast<std::size_t>(limit); ++batch) {
+                const auto data = QsCall("/search/", {
+                    {"q", query}, {"cursor", std::to_string(cursor)},
+                    {"search_id", searchId}, {"from_search_id", searchId},
+                    {"search_method", "input"}, {"search_type", "track"},
+                    {"search_scene", "normal"}, {"scene_name", "search"},
+                    {"ab_param", ""}, {"last_viewed_media", Json::object()}
+                }, auth::HasQishuiAuth(secrets));
+                const auto& groups = List(data, {"/result_groups"});
+                const Json* chosen = nullptr;
+                for (const auto& g : groups) {
+                    if (Text(g, {"/id"}) == "tracks") { chosen = &g; break; }
+                }
+                if (!chosen && !groups.empty()) chosen = &groups[0];
+                if (!chosen) break;
+                const auto& batchRows = List(*chosen, {"/data"});
+                for (const auto& item : batchRows) {
+                    if (!At(item, "/entity/track").is_object()) continue;
+                    auto track = SafeTrack(At(item, "/entity/track"));
+                    if (!track.is_null() && seen.insert(track["id"].get<std::string>()).second) {
+                        page["tracks"].push_back(std::move(track));
+                        if (page["tracks"].size() == static_cast<std::size_t>(limit)) break;
+                    }
+                }
+                const bool groupMore = Flag(*chosen, "/has_more");
+                more = groupMore && !page["tracks"].empty();
+                if (batchRows.empty() || !groupMore || page["tracks"].size() >= static_cast<std::size_t>(limit)) break;
+                const auto next = Number(*chosen, {"/next_cursor"}, -1);
+                if (next <= cursor) Fail("invalid-response");
+                cursor = next;
+            }
+            page["more"] = more;
+            return page;
+        }
+        if (action == "like") {
+            Auth();
+            const auto id = Id(args, "/id", provider, true);
+            const bool liked = args.at("value").get<bool>();
+            if (liked) {
+                (void)QsCall("/media/collect/",
+                    {{"media", Json::array({{{"id", id}, {"type", "track"}}})}, {"scene", ""}, {"collect_action", 1}}, true);
+            } else {
+                (void)QsCall("/media/cancel/collect/",
+                    {{"media", Json::array({{{"id", id}, {"type", "track"}}})}}, true);
+            }
+            return {{"liked", liked}};
+        }
+        if (action == "addToPlaylist") {
+            Auth();
+            const auto playlistId = Id(args, "/id", provider, false);
+            if (playlistId.size() > 30 || !Token(playlistId, true)) Fail();
+            const auto trackId = Id(args, "/trackId", provider, true);
+            (void)QsCall("/playlist/append/",
+                {{"playlist_id", playlistId}, {"media", Json::array({{{"id", trackId}, {"type", "track"}}})}}, true);
+            return {{"ok", true}};
+        }
+        if (action == "resolve") {
+            const auto id = Id(args, "/id", provider, true);
+            auto quality = Text(args, {"/quality"});
+            if (quality.empty()) quality = "standard";
+            return QsResolve(id, quality);
+        }
+        if (action == "lyrics") {
+            const auto id = Id(args, "/id", provider, true);
+            const auto track = QsMediaGet(id);
+            const auto duration = Number(track, {"/base_info/duration_ms"}) / 1000.0;
+            const auto& lyricInfo = At(track, "/display_info/lyric_info");
+            return LyricsPayload(lyricInfo.is_object() ? lyricInfo : Json::object(), duration);
+        }
+        Fail("unsupported");
+    }
+
     Json LikedIds() {
         Json ids = Json::array();
         std::set<std::string> seen;
+        if (provider == Provider::Qishui) return QsLikedIds();
         if (provider == Provider::Netease) {
             const auto body = N("/api/song/like/get", {{"uid", User()}}, false);
             const auto& list = List(body, {"/ids"});
@@ -1700,7 +2204,8 @@ Json Execute(Provider provider, std::string_view action, const Json& arguments,
         const auto userId = Text(arguments, {"/_userId"}, 32);
         if (!userId.empty() && !Token(userId, true)) Fail();
         const auto credentialUserId = provider == Provider::QQ ? Text(credentials, {"/credential/uin"}) :
-            provider == Provider::Kugou ? Text(credentials, {"/userid"}) : "";
+            provider == Provider::Kugou ? Text(credentials, {"/userid"}) :
+            provider == Provider::Qishui ? Text(credentials, {"/userId"}) : "";
         if (!userId.empty() && !credentialUserId.empty() && userId != credentialUserId) Fail("expired");
         Context context{provider, credentials.is_null() ? Json::object() : credentials, cancelled, exchange,
             std::string(auth::Name(provider)) + ":" + auth::HashHex(credentials.dump(), "SHA256") + ":",
@@ -1719,6 +2224,7 @@ Json Execute(Provider provider, std::string_view action, const Json& arguments,
             case Provider::Netease: result = context.Netease(action, arguments); break;
             case Provider::QQ: result = context.QQ(action, arguments); break;
             case Provider::Kugou: result = context.Kugou(action, arguments); break;
+            case Provider::Qishui: result = context.Qishui(action, arguments); break;
             }
         }
         if (action == "home" || action == "explore" || action == "playlist" || action == "search" ||

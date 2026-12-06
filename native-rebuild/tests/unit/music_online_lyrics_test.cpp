@@ -151,6 +151,36 @@ void TestKugou() {
         "KuGou error_code is not silently treated as missing lyrics");
 }
 
+void TestQishui() {
+    const Json krcPayload = {
+        {"lyric_entity", {{"type", "krc"}, {"content", "[1000,1000]<0,500,0>Hello <500,500,0>world"}}},
+        {"lang_translations", {{"zh-CN", {{"type", "lrc"}, {"content", "[00:01.00]你好世界"}}}}}
+    };
+    const auto parsedKrc = ParseOnlineLyrics(lume::music::auth::Provider::Qishui, krcPayload);
+    Check(parsedKrc.error.empty() && parsedKrc.lines.size() == 1 &&
+        parsedKrc.lines[0].words.size() == 2 &&
+        parsedKrc.lines[0].fullText == "Hello world" &&
+        parsedKrc.lines[0].translation == "你好世界",
+        "Qishui KRC with zh-CN translation aligns cleanly");
+
+    const Json lrcPayload = {
+        {"lyric_entity", {{"type", "lrc"}, {"content", "[00:02.00]Plain line"}}}
+    };
+    const auto parsedLrc = ParseOnlineLyrics("qishui", lrcPayload);
+    Check(parsedLrc.error.empty() && parsedLrc.lines.size() == 1 &&
+        parsedLrc.lines[0].words.empty() && parsedLrc.lines[0].fullText == "Plain line",
+        "Qishui LRC parses cleanly");
+
+    const Json emptyPayload = {{"lyric_entity", {{"type", "lrc"}, {"content", "  \0  "}}}};
+    const auto parsedEmpty = ParseOnlineLyrics("qishui", emptyPayload);
+    Check(parsedEmpty.error.empty() && parsedEmpty.lines.empty(),
+        "Qishui empty lyric entity treated as empty lyrics");
+
+    Check(ParseOnlineLyrics("qishui", Json{{"lyric_entity", {{"type", "krc"}, {"content", "krc1bin"}}}}).error ==
+        "unsupported-krc-compression",
+        "Qishui compressed KRC reports honest error");
+}
+
 void TestValidationAndBounds() {
     Json normalized = {{"foliaLines", Json::array({{
         {"startTime", 1.0}, {"endTime", 3.0}, {"fullText", "AB"}, {"translation", "translated"},
@@ -258,6 +288,7 @@ int main() {
     TestNetease();
     TestQQ();
     TestKugou();
+    TestQishui();
     TestValidationAndBounds();
     if (!passed) return 1;
     std::cout << "music online lyrics parser behavior passed\n";

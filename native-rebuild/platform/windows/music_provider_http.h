@@ -18,8 +18,15 @@ std::string Aes(std::string_view input, std::string_view key, std::string_view i
                 bool encrypt = true);
 std::string RsaEncrypt(std::string_view input, std::string_view publicPem,
                        bool raw = false);
+struct QishuiGuardKeyPair {
+    std::string guardKey;
+    std::string csr;
+};
+QishuiGuardKeyPair CreateQishuiGuard();
+std::string SignQishuiTicketGuard(std::string_view guardKeyPem, std::string_view input);
 Reply RunNetease(Operation, Json& secrets, const Cancelled&, const Exchange&);
 Reply RunQQ(Operation, Json& secrets, const Cancelled&, const Exchange&);
 Reply RunKugou(Operation, Json& secrets, const Cancelled&, const Exchange&);
+Reply RunQishui(Operation, Json& secrets, const Cancelled&, const Exchange&);
 Reply ExecuteProvider(Provider, Operation, Json& secrets, const Cancelled&);
 }  // namespace lume::music::auth

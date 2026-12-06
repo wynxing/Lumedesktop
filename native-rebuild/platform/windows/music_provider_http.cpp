@@ -18,6 +18,7 @@ struct Route {
     Provider provider;
     std::string_view method, host, path;
     bool publicImage = false;
+    bool mediaSuffix = false;
 };
 constexpr Route Routes[] = {
     {Provider::Netease, "POST", "music.163.com", "/weapi/login/qrcode/unikey"},
@@ -76,6 +77,46 @@ constexpr Route Routes[] = {
     {Provider::Kugou, "GET", "lyrics.kugou.com", "/v1/search"},
     {Provider::Kugou, "GET", "lyrics.kugou.com", "/download"},
     {Provider::Kugou, "GET", "krcs.kugou.com", "/search"},
+    {Provider::Qishui, "GET", "open.douyin.com", "/oauth/get_qrcode/"},
+    {Provider::Qishui, "GET", "open.douyin.com", "/oauth/check_qrcode/"},
+    {Provider::Qishui, "GET", "open.qishui.com", "/api/luna/v1/platform/access/code/get/"},
+    {Provider::Qishui, "GET", "open.qishui.com", "/api/luna/v1/platform/access/code/refresh/"},
+    {Provider::Qishui, "GET", "open.qishui.com", "/api/luna/v1/platform/client/token/get/"},
+    {Provider::Qishui, "POST", "open-client.douyin.com", "/passport/open/get_access_ticket/"},
+    {Provider::Qishui, "POST", "open.douyin.com", "/api/luna/v1/platform/me/info/"},
+    {Provider::Qishui, "POST", "open.douyin.com", "/api/luna/v1/platform/me/playlist/"},
+    {Provider::Qishui, "POST", "open.douyin.com", "/api/luna/v1/platform/me/collection/mixed/"},
+    {Provider::Qishui, "POST", "open.douyin.com", "/api/luna/v1/platform/me/recent-played/"},
+    {Provider::Qishui, "POST", "open.douyin.com", "/api/luna/v1/platform/search/"},
+    {Provider::Qishui, "POST", "open.douyin.com", "/api/luna/v1/platform/playlist/detail/"},
+    {Provider::Qishui, "POST", "open.douyin.com", "/api/luna/v1/platform/media/mget/"},
+    {Provider::Qishui, "POST", "open.douyin.com", "/api/luna/v1/platform/media/mcheck/"},
+    {Provider::Qishui, "POST", "open.douyin.com", "/api/luna/v1/platform/media/collect/"},
+    {Provider::Qishui, "POST", "open.douyin.com", "/api/luna/v1/platform/media/cancel/collect/"},
+    {Provider::Qishui, "POST", "open.douyin.com", "/api/luna/v1/platform/playlist/append/"},
+    {Provider::Qishui, "POST", "open.douyin.com", "/api/luna/v1/platform/playlist/delete/"},
+    {Provider::Qishui, "POST", "open.douyin.com", "/api/luna/v1/platform/feed/mode/"},
+    {Provider::Qishui, "POST", "open.douyin.com", "/api/luna/v1/platform/feed/song-tab/"},
+    {Provider::Qishui, "GET", "365yg.com", "", false, true},
+    {Provider::Qishui, "GET", "douyinvod.com", "", false, true},
+    {Provider::Qishui, "GET", "douyinscdn.com", "", false, true},
+    {Provider::Qishui, "GET", "bytefcdn.com", "", false, true},
+    {Provider::Qishui, "GET", "bytecdn.cn", "", false, true},
+    {Provider::Qishui, "GET", "byteicdn.com", "", false, true},
+    {Provider::Qishui, "GET", "ibytedtos.com", "", false, true},
+    {Provider::Qishui, "GET", "pstatp.com", "", false, true},
+    {Provider::Qishui, "GET", "snssdk.com", "", false, true},
+    {Provider::Qishui, "GET", "bytedance.com", "", false, true},
+    {Provider::Qishui, "GET", "bytedanceapi.com", "", false, true},
+    {Provider::Qishui, "GET", "bytetos.com", "", false, true},
+    {Provider::Qishui, "GET", "volcvideo.com", "", false, true},
+    {Provider::Qishui, "GET", "volccdn.com", "", false, true},
+    {Provider::Qishui, "GET", "volces.com", "", false, true},
+    {Provider::Qishui, "GET", "volcengineapi.com", "", false, true},
+    {Provider::Qishui, "GET", "douyin.com", "", false, true},
+    {Provider::Qishui, "GET", "qishui.com", "", false, true},
+    {Provider::Qishui, "GET", "zijieapi.com", "", false, true},
+    {Provider::Qishui, "GET", "zjcdn.com", "", false, true},
     {Provider::Netease, "GET", "p1.music.126.net", "", true},
     {Provider::Netease, "GET", "p2.music.126.net", "", true},
     {Provider::Netease, "GET", "p3.music.126.net", "", true},
@@ -83,6 +124,15 @@ constexpr Route Routes[] = {
     {Provider::QQ, "GET", "y.gtimg.cn", "", true},
     {Provider::Kugou, "GET", "imge.kugou.com", "", true},
     {Provider::Kugou, "GET", "imgessl.kugou.com", "", true},
+    {Provider::Qishui, "GET", "p3.douyinpic.com", "", true},
+    {Provider::Qishui, "GET", "p6.douyinpic.com", "", true},
+    {Provider::Qishui, "GET", "p9.douyinpic.com", "", true},
+    {Provider::Qishui, "GET", "p11.douyinpic.com", "", true},
+    {Provider::Qishui, "GET", "p26.douyinpic.com", "", true},
+    {Provider::Qishui, "GET", "p1-douyin.byteimg.com", "", true},
+    {Provider::Qishui, "GET", "p3-douyin.byteimg.com", "", true},
+    {Provider::Qishui, "GET", "p6-douyin.byteimg.com", "", true},
+    {Provider::Qishui, "GET", "p9-douyin.byteimg.com", "", true},
 };
 [[noreturn]] void Fail() { throw std::runtime_error("network"); }
 [[noreturn]] void Invalid() { throw std::runtime_error("invalid-response"); }
@@ -105,8 +155,17 @@ const Route* Target(const HttpRequest& request) {
     const auto query = url.find('?', slash);
     const auto path = url.substr(slash, query == url.npos ? url.size() - slash : query - slash);
     for (const auto& route : Routes) {
-        if (route.provider != request.provider || route.method != request.method || route.host != host)
+        if (route.provider != request.provider || route.method != request.method)
             continue;
+        if (route.mediaSuffix) {
+            const bool hostMatch = host == route.host ||
+                (host.size() > route.host.size() &&
+                 host.compare(host.size() - route.host.size(), route.host.size(), route.host) == 0 &&
+                 host[host.size() - route.host.size() - 1] == '.');
+            if (hostMatch && !path.empty() && path.front() == '/') return &route;
+            continue;
+        }
+        if (route.host != host) continue;
         if (route.publicImage ? !path.empty() && path.front() == '/' : route.path == path)
             return &route;
     }
@@ -147,6 +206,21 @@ bool AllowedHeader(const Route& route, std::string_view name, std::string_view v
         if (Same(name, "kg-rf")) return value == "B9EDA08A64250DEFFBCADDEE00F8F25F";
         if (Same(name, "kg-tid")) return route.host == "gateway.kugou.com" &&
             route.path == "/v1/album_audio/lite" && value == "255";
+    }
+    if (route.provider == Provider::Qishui) {
+        if (route.mediaSuffix) {
+            if (Same(name, "user-agent")) return !value.empty() && value.size() <= 512;
+            if (Same(name, "accept")) return value == "*/*" || value == "application/json";
+            if (Same(name, "accept-encoding")) return value == "gzip, deflate";
+            return false;
+        }
+        if (route.host == "open-client.douyin.com" || route.host == "open.douyin.com") {
+            if (Same(name, "access-token")) return !value.empty() && value.size() <= 4096;
+            if (Same(name, "bd-ticket-guard-version")) return value == "1";
+            if (Same(name, "bd-ticket-guard-client-csr")) return !value.empty() && value.size() <= 8192;
+            if (Same(name, "bd-ticket-guard-client-cert")) return !value.empty() && value.size() <= 16384;
+            if (Same(name, "bd-ticket-guard-client-data")) return !value.empty() && value.size() <= 16384;
+        }
     }
     if (Same(name, "cookie")) {
         // A request Cookie contains only pairs, never Set-Cookie routing attributes.
@@ -248,10 +322,11 @@ DWORD Await(const Context& state, DWORD event, const Cancelled& cancelled, Deadl
             std::chrono::steady_clock::now() + std::chrono::milliseconds(20)));
     }
 }
-std::string Header(HINTERNET request, DWORD query, DWORD* index, std::size_t& budget) {
+std::string Header(HINTERNET request, DWORD query, DWORD* index, std::size_t& budget,
+                   LPCWSTR headerName = WINHTTP_HEADER_NAME_BY_INDEX) {
     std::array<wchar_t, 8193> buffer{};
     DWORD bytes = static_cast<DWORD>(buffer.size() * sizeof(wchar_t));
-    if (!WinHttpQueryHeaders(request, query, WINHTTP_HEADER_NAME_BY_INDEX, buffer.data(), &bytes, index)) {
+    if (!WinHttpQueryHeaders(request, query, headerName, buffer.data(), &bytes, index)) {
         if (GetLastError() == ERROR_WINHTTP_HEADER_NOT_FOUND) return {};
         if (GetLastError() == ERROR_INSUFFICIENT_BUFFER) Invalid();
         Fail();
@@ -365,6 +440,11 @@ HttpResponse SendHttp(const HttpRequest& request, const Cancelled& cancelled) {
     std::size_t budget = MaxHeaders;
     response.contentType = Header(handle.value, WINHTTP_QUERY_CONTENT_TYPE, nullptr, budget);
     response.location = Header(handle.value, WINHTTP_QUERY_LOCATION, nullptr, budget);
+    if (route.provider == Provider::Qishui && route.host == "open-client.douyin.com") {
+        auto guardData = Header(handle.value, WINHTTP_QUERY_CUSTOM, WINHTTP_NO_HEADER_INDEX, budget,
+            L"bd-ticket-guard-server-data");
+        if (!guardData.empty()) response.headers["bd-ticket-guard-server-data"] = std::move(guardData);
+    }
     DWORD index = 0;
     for (;;) {
         CheckTime(cancelled, deadline);
@@ -390,6 +470,7 @@ Reply ExecuteProvider(Provider provider, Operation operation, Json& secrets, con
     case Provider::Netease: return RunNetease(operation, secrets, cancelled, SendHttp);
     case Provider::QQ: return RunQQ(operation, secrets, cancelled, SendHttp);
     case Provider::Kugou: return RunKugou(operation, secrets, cancelled, SendHttp);
+    case Provider::Qishui: return RunQishui(operation, secrets, cancelled, SendHttp);
     default: break;
     }
     Invalid();

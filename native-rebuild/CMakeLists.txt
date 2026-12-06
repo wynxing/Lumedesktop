@@ -65,7 +65,7 @@ set(lume_acceptance_probe_targets
   lume-music-host-client-test lume-music-host-integration-test lume-music-session-test lume-music-lyrics-test
   lume-music-preferences-test lume-desktop-music-preferences-test lume-music-background-session-test
   lume-music-auth-account-test lume-music-auth-http-test lume-music-auth-credentials-test
-  lume-music-auth-netease_account-test lume-music-auth-qq_account-test lume-music-auth-kugou_account-test
+  lume-music-auth-netease_account-test lume-music-auth-qq_account-test lume-music-auth-kugou_account-test lume-music-auth-qishui_account-test
   lume-desktop-music-account-test lume-music-system-fonts-test
   lume-music-font-assets-test lume-music-webview-resources-test
   lume-music-library-test lume-music-library_session-test lume-music-library_worker-test

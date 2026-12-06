@@ -194,6 +194,19 @@ void Crypto() {
     Rejected([&] { RsaEncrypt(std::string(118, 'x'), spki); }, "RSA padding size checked");
     Rejected([&] { RsaEncrypt(std::string(129, 'x'), spki, true); }, "raw RSA size checked");
     Rejected([] { RsaEncrypt("x", "not a public key"); }, "invalid PEM rejected");
+    const auto qPair = CreateQishuiGuard();
+    Expect(qPair.guardKey.find("-----BEGIN PRIVATE KEY-----") == 0 && !qPair.csr.empty(), "qishui guard generated");
+    Expect(ValidHttpRequest({Provider::Qishui, "GET", "https://open.douyin.com/oauth/get_qrcode/", {}, {}, 256 * 1024}),
+        "qishui qr route allowed");
+    Expect(ValidHttpRequest({Provider::Qishui, "POST", "https://open-client.douyin.com/passport/open/get_access_ticket/",
+        {{"bd-ticket-guard-version", "1"}, {"bd-ticket-guard-client-csr", qPair.csr}}, "a=1", 256 * 1024}),
+        "qishui ticket guard CSR header allowed");
+    Expect(ValidHttpRequest({Provider::Qishui, "GET", "https://v3.douyinvod.com/play/info?x=1",
+        {{"user-agent", "LunaOpenSDK/1.0.10"}}, {}, 256 * 1024}),
+        "qishui mediaSuffix GET allowed for url_player_info");
+    Expect(!ValidHttpRequest({Provider::Qishui, "GET", "https://v3.douyinvod.com/play/info?x=1",
+        {{"access-token", "leak"}}, {}, 256 * 1024}),
+        "qishui mediaSuffix GET rejects account token headers");
 }
 }  // namespace
 int main() {

@@ -222,4 +222,196 @@ std::string RsaEncrypt(std::string_view input, std::string_view publicPem, bool 
     output.resize(count);
     return output;
 }
+
+namespace {
+std::string DerTag(unsigned char tag, std::string_view content) {
+    Require(content.size() <= 65535);
+    std::string out;
+    out.push_back(static_cast<char>(tag));
+    if (content.size() < 128) {
+        out.push_back(static_cast<char>(content.size()));
+    } else if (content.size() < 256) {
+        out.push_back(static_cast<char>(0x81));
+        out.push_back(static_cast<char>(content.size()));
+    } else {
+        out.push_back(static_cast<char>(0x82));
+        out.push_back(static_cast<char>((content.size() >> 8) & 0xff));
+        out.push_back(static_cast<char>(content.size() & 0xff));
+    }
+    out.append(content);
+    return out;
+}
+std::string DerInt(std::string_view bigEndian) {
+    while (bigEndian.size() > 1 && bigEndian.front() == '\0') bigEndian.remove_prefix(1);
+    std::string body;
+    if (bigEndian.empty() || static_cast<unsigned char>(bigEndian.front()) >= 0x80) body.push_back('\0');
+    body.append(bigEndian);
+    return DerTag(0x02, body);
+}
+std::string EcdsaRawToDer(std::string_view raw64) {
+    Require(raw64.size() == 64);
+    return DerTag(0x30, DerInt(raw64.substr(0, 32)) + DerInt(raw64.substr(32, 32)));
+}
+std::string Wrap64(std::string_view b64) {
+    std::string out;
+    for (std::size_t i = 0; i < b64.size(); i += 64) {
+        if (i) out.push_back('\n');
+        out.append(b64.substr(i, 64));
+    }
+    return out;
+}
+std::string Sha256Raw(std::string_view input) {
+    Require(input.size() <= MaxInput);
+    Algorithm hash(BCRYPT_SHA256_ALGORITHM);
+    std::string output(32, '\0');
+    Require(BCryptHash(hash.value, nullptr, 0, Bytes(input), static_cast<ULONG>(input.size()),
+        Bytes(output), 32) >= 0);
+    return output;
+}
+std::string_view ReadTlv(std::string_view& cursor, unsigned char expectedTag) {
+    Require(cursor.size() >= 2 && static_cast<unsigned char>(cursor[0]) == expectedTag);
+    const unsigned char firstLen = static_cast<unsigned char>(cursor[1]);
+    std::size_t offset = 2;
+    std::size_t len = 0;
+    if (firstLen < 0x80) {
+        len = firstLen;
+    } else {
+        const std::size_t count = firstLen & 0x7f;
+        Require(count >= 1 && count <= 2 && cursor.size() >= offset + count);
+        for (std::size_t i = 0; i < count; ++i) len = (len << 8) | static_cast<unsigned char>(cursor[offset++]);
+        Require(len >= 0x80);
+    }
+    Require(cursor.size() >= offset + len);
+    auto value = cursor.substr(offset, len);
+    cursor.remove_prefix(offset + len);
+    return value;
+}
+std::string PemDecode(std::string_view pem, const char* header) {
+    Require(!pem.empty() && pem.size() <= 16384 && pem.find('\0') == pem.npos && pem.find(header) != pem.npos);
+    DWORD size = 0;
+    Require(CryptStringToBinaryA(pem.data(), static_cast<DWORD>(pem.size()),
+        CRYPT_STRING_BASE64HEADER, nullptr, &size, nullptr, nullptr));
+    Require(size > 0 && size <= 8192);
+    std::string der(size, '\0');
+    Require(CryptStringToBinaryA(pem.data(), static_cast<DWORD>(pem.size()),
+        CRYPT_STRING_BASE64HEADER, Bytes(der), &size, nullptr, nullptr));
+    der.resize(size);
+    return der;
+}
+}  // namespace
+
+QishuiGuardKeyPair CreateQishuiGuard() {
+    Algorithm alg(BCRYPT_ECDSA_P256_ALGORITHM);
+    Key key;
+    Require(BCryptGenerateKeyPair(alg.value, &key.value, 256, 0) >= 0 &&
+        BCryptFinalizeKeyPair(key.value, 0) >= 0);
+    ULONG blobSize = sizeof(BCRYPT_ECCKEY_BLOB) + 96;
+    std::string blob(blobSize, '\0');
+    ULONG exported = 0;
+    Require(BCryptExportKey(key.value, nullptr, BCRYPT_ECCPRIVATE_BLOB, Bytes(blob), blobSize, &exported, 0) >= 0 &&
+        exported == blobSize);
+    const auto* header = reinterpret_cast<const BCRYPT_ECCKEY_BLOB*>(blob.data());
+    Require(header->dwMagic == BCRYPT_ECDSA_PRIVATE_P256_MAGIC && header->cbKey == 32);
+    const std::string_view x(blob.data() + sizeof(BCRYPT_ECCKEY_BLOB), 32);
+    const std::string_view y(blob.data() + sizeof(BCRYPT_ECCKEY_BLOB) + 32, 32);
+    const std::string_view d(blob.data() + sizeof(BCRYPT_ECCKEY_BLOB) + 64, 32);
+
+    // OIDs: 1.2.840.10045.2.1 (ecPublicKey), 1.2.840.10045.3.1.7 (prime256v1), 1.2.840.10045.4.3.2 (ecdsa-with-SHA256)
+    const std::string oidEc("\x2a\x86\x48\xce\x3d\x02\x01", 7);
+    const std::string oidP256("\x2a\x86\x48\xce\x3d\x03\x01\x07", 8);
+    const std::string oidSha256("\x2a\x86\x48\xce\x3d\x04\x03\x02", 8);
+    const std::string algId = DerTag(0x30, DerTag(0x06, oidEc) + DerTag(0x06, oidP256));
+    std::string pubPoint(1, '\x04');
+    pubPoint.append(x).append(y);
+    const std::string pubBitString = DerTag(0x03, std::string(1, '\0') + pubPoint);
+    const std::string spki = DerTag(0x30, algId + pubBitString);
+
+    std::string ecPrivate = DerTag(0x30,
+        DerTag(0x02, std::string(1, '\x01')) +
+        DerTag(0x04, d) +
+        DerTag(0xA1, pubBitString));
+    std::string pkcs8 = DerTag(0x30,
+        DerTag(0x02, std::string(1, '\0')) +
+        algId +
+        DerTag(0x04, ecPrivate));
+    std::string guardKey = "-----BEGIN PRIVATE KEY-----\n" + Wrap64(Base64(pkcs8)) + "\n-----END PRIVATE KEY-----\n";
+    SecureZeroMemory(blob.data(), blob.size());
+    SecureZeroMemory(ecPrivate.data(), ecPrivate.size());
+    SecureZeroMemory(pkcs8.data(), pkcs8.size());
+
+    auto rdn = [](unsigned char attrId, std::string_view val) {
+        const unsigned char oidBytes[] = {0x55, 0x04, attrId};
+        return DerTag(0x31, DerTag(0x30,
+            DerTag(0x06, std::string_view(reinterpret_cast<const char*>(oidBytes), 3)) +
+            DerTag(0x0C, val)));
+    };
+    const std::string subject = DerTag(0x30, rdn(3, "bd-ticket-guard") + rdn(11, "") + rdn(10, ""));
+    const std::string info = DerTag(0x30, DerTag(0x02, std::string(1, '\0')) + subject + spki + DerTag(0xA0, ""));
+    const std::string digest = Sha256Raw(info);
+    std::string rawSig(64, '\0');
+    ULONG sigLen = 0;
+    Require(BCryptSignHash(key.value, nullptr, Bytes(digest), static_cast<ULONG>(digest.size()),
+        Bytes(rawSig), static_cast<ULONG>(rawSig.size()), &sigLen, 0) >= 0 && sigLen == 64);
+    const std::string derSig = EcdsaRawToDer(rawSig);
+    const std::string req = DerTag(0x30,
+        info +
+        DerTag(0x30, DerTag(0x06, oidSha256)) +
+        DerTag(0x03, std::string(1, '\0') + derSig));
+    const std::string csrPem = "-----BEGIN CERTIFICATE REQUEST-----\n" + Wrap64(Base64(req)) + "\n-----END CERTIFICATE REQUEST-----\n";
+    return {std::move(guardKey), Base64(csrPem)};
+}
+
+std::string SignQishuiTicketGuard(std::string_view guardKeyPem, std::string_view input) {
+    Require(input.size() <= MaxInput);
+    std::string pkcs8 = PemDecode(guardKeyPem, "-----BEGIN PRIVATE KEY-----");
+    std::string_view cur(pkcs8);
+    auto root = ReadTlv(cur, 0x30);
+    Require(cur.empty());
+    Require(ReadTlv(root, 0x02) == std::string_view("\0", 1));
+    auto alg = ReadTlv(root, 0x30);
+    Require(ReadTlv(alg, 0x06) == std::string_view("\x2a\x86\x48\xce\x3d\x02\x01", 7));
+    Require(ReadTlv(alg, 0x06) == std::string_view("\x2a\x86\x48\xce\x3d\x03\x01\x07", 8));
+    Require(alg.empty());
+    auto privOctet = ReadTlv(root, 0x04);
+    Require(root.empty());
+
+    auto ecSeq = ReadTlv(privOctet, 0x30);
+    Require(privOctet.empty());
+    Require(ReadTlv(ecSeq, 0x02) == std::string_view("\x01", 1));
+    const auto d = ReadTlv(ecSeq, 0x04);
+    Require(d.size() == 32);
+    if (!ecSeq.empty() && static_cast<unsigned char>(ecSeq[0]) == 0xA0) {
+        auto curveWrap = ReadTlv(ecSeq, 0xA0);
+        Require(ReadTlv(curveWrap, 0x06) == std::string_view("\x2a\x86\x48\xce\x3d\x03\x01\x07", 8));
+        Require(curveWrap.empty());
+    }
+    auto pubWrap = ReadTlv(ecSeq, 0xA1);
+    Require(ecSeq.empty());
+    auto pubBits = ReadTlv(pubWrap, 0x03);
+    Require(pubWrap.empty() && pubBits.size() == 66 && pubBits[0] == '\0' && pubBits[1] == '\x04');
+    const auto x = pubBits.substr(2, 32);
+    const auto y = pubBits.substr(34, 32);
+
+    BCRYPT_ECCKEY_BLOB header{BCRYPT_ECDSA_PRIVATE_P256_MAGIC, 32};
+    std::string blob(sizeof(header) + 96, '\0');
+    std::memcpy(blob.data(), &header, sizeof(header));
+    std::memcpy(blob.data() + sizeof(header), x.data(), 32);
+    std::memcpy(blob.data() + sizeof(header) + 32, y.data(), 32);
+    std::memcpy(blob.data() + sizeof(header) + 64, d.data(), 32);
+    SecureZeroMemory(pkcs8.data(), pkcs8.size());
+
+    Algorithm algorithm(BCRYPT_ECDSA_P256_ALGORITHM);
+    Key key;
+    const auto imported = BCryptImportKeyPair(algorithm.value, nullptr, BCRYPT_ECCPRIVATE_BLOB,
+        &key.value, Bytes(blob), static_cast<ULONG>(blob.size()), 0);
+    SecureZeroMemory(blob.data(), blob.size());
+    Require(imported >= 0);
+
+    const std::string digest = Sha256Raw(input);
+    std::string rawSig(64, '\0');
+    ULONG sigLen = 0;
+    Require(BCryptSignHash(key.value, nullptr, Bytes(digest), static_cast<ULONG>(digest.size()),
+        Bytes(rawSig), static_cast<ULONG>(rawSig.size()), &sigLen, 0) >= 0 && sigLen == 64);
+    return EcdsaRawToDer(rawSig);
+}
 }  // namespace lume::music::auth

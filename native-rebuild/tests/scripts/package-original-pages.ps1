@@ -1,8 +1,6 @@
 ﻿param(
     [switch]$IncludeWallpaperValidationRuntime,
     [string]$WallpaperRuntimeRoot = '',
-    [string]$MusicRuntimeRoot = '',
-    [switch]$BundledMusicRuntime = $true,
     [switch]$WallpaperValidationOnly,
     [switch]$AllowDirtySource,
     [ValidateSet('Quick', 'Incremental', 'Full')][string]$VerificationMode = 'Incremental',
@@ -241,7 +239,7 @@ $musicProbes = @(
   'lume-music-session-test', 'lume-music-lyrics-test', 'lume-music-preferences-test',
   'lume-desktop-music-preferences-test', 'lume-music-background-session-test',
   'lume-music-auth-account-test', 'lume-music-auth-http-test', 'lume-music-auth-credentials-test',
-  'lume-music-auth-netease_account-test', 'lume-music-auth-qq_account-test', 'lume-music-auth-kugou_account-test',
+  'lume-music-auth-netease_account-test', 'lume-music-auth-qq_account-test', 'lume-music-auth-kugou_account-test', 'lume-music-auth-qishui_account-test',
   'lume-desktop-music-account-test', 'lume-music-system-fonts-test',
   'lume-music-font-assets-test', 'lume-music-webview-resources-test',
   'lume-music-library-test', 'lume-music-library_session-test', 'lume-music-library_worker-test',
@@ -315,58 +313,6 @@ $products = @('LumeLauncher.exe', 'LumeShell.exe', 'LumeGlass.dll', 'LumeGlass.N
 foreach ($name in $products) {
     Copy-Item -LiteralPath (Join-Path $releaseRoot $name) -Destination (Join-Path $stage $name)
 }
-$musicRuntimeSource = Join-Path $repoRoot 'native-rebuild\music-runtime'
-$musicRuntimeStage = Join-Path $stage 'music-runtime'
-$musicRuntimeVerifier = Join-Path $repoRoot 'native-rebuild\tools\verify-folia-runtime.cjs'
-$musicRuntimeNode = (Get-Command node.exe -ErrorAction Stop).Source
-$musicRuntimeCache = Join-Path $repoRoot 'build-artifacts\native-rebuild\music-runtime-cache'
-if ($MusicRuntimeRoot) {
-    $MusicRuntimeRoot = (Resolve-Path -LiteralPath $MusicRuntimeRoot).Path
-    # Validate both all payload bytes and the current source/bundle inputs before
-    # reusing a stage; a matching version string alone cannot authorize reuse.
-    & $musicRuntimeNode $musicRuntimeVerifier $musicRuntimeSource $MusicRuntimeRoot *> (Join-Path $packageRoot 'music-runtime-reuse-verification.json')
-    if ($LASTEXITCODE -ne 0) { Get-Content -LiteralPath (Join-Path $packageRoot 'music-runtime-reuse-verification.json') -Tail 25; throw 'Reused music runtime is stale or invalid.' }
-} else {
-    # The runtime changes only with its sources or its lock file, so one built
-    # stage is kept between packages. The verifier checks every payload byte
-    # against the current inputs; a stage it no longer accepts is rebuilt.
-    $MusicRuntimeRoot = Join-Path $musicRuntimeCache 'stage'
-    $musicRuntimeReused = $false
-    if (Test-Path -LiteralPath $MusicRuntimeRoot -PathType Container) {
-        & $musicRuntimeNode $musicRuntimeVerifier $musicRuntimeSource $MusicRuntimeRoot *> (Join-Path $packageRoot 'music-runtime-reuse-verification.json')
-        $musicRuntimeReused = $LASTEXITCODE -eq 0
-        if (-not $musicRuntimeReused) { Remove-Item -LiteralPath $MusicRuntimeRoot -Recurse -Force }
-    }
-    if (-not $musicRuntimeReused) {
-        & (Join-Path $repoRoot 'native-rebuild\tools\build-folia-runtime.ps1') -Destination $MusicRuntimeRoot `
-            -NodePath $musicRuntimeNode -LogDirectory (Join-Path $packageRoot 'music-runtime-build')
-    }
-}
-& $musicRuntimeNode $musicRuntimeVerifier $musicRuntimeSource $MusicRuntimeRoot *> (Join-Path $packageRoot 'music-runtime-verification.json')
-if ($LASTEXITCODE -ne 0) { Get-Content -LiteralPath (Join-Path $packageRoot 'music-runtime-verification.json') -Tail 25; throw 'Staged music runtime verification failed.' }
-$musicRuntimeVerification = Get-Content -LiteralPath (Join-Path $packageRoot 'music-runtime-verification.json') -Raw | ConvertFrom-Json
-# A bundled package only needs the descriptor of the download archive. Kept in
-# one place, the archive of an unchanged runtime is checked and reused instead
-# of being compressed again for every package.
-$musicRuntimeOutput = Join-Path $musicRuntimeCache 'download'
-$musicRuntimeDownload = & (Join-Path $repoRoot 'native-rebuild\tools\package-folia-runtime.ps1') `
-    -RuntimeRoot $MusicRuntimeRoot -OutputDirectory $musicRuntimeOutput -NodePath $musicRuntimeNode
-Copy-Item -LiteralPath $musicRuntimeDownload.descriptorPath -Destination (Join-Path $stage 'music-runtime.json')
-if ($BundledMusicRuntime) {
-    # Thousands of small files: copied on several threads, then verified below.
-    & robocopy.exe $MusicRuntimeRoot $musicRuntimeStage /E /MT:16 /R:1 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null
-    if ($LASTEXITCODE -ge 8) { throw "Bundled music runtime copy failed (robocopy $LASTEXITCODE)." }
-    & $musicRuntimeNode $musicRuntimeVerifier $musicRuntimeSource $musicRuntimeStage (Join-Path $stage 'music-runtime.json') *> (Join-Path $packageRoot 'music-runtime-bundled-verification.json')
-    if ($LASTEXITCODE -ne 0) { throw 'Bundled music runtime copy verification failed.' }
-    $musicRuntimeMode = 'bundled'
-    $musicRuntimeDeliveryNote = '安装包已包含在线音乐运行环境。'
-    $musicRuntimeDownloadBytes = 0
-} else {
-    $musicRuntimeMode = 'first-use-download'
-    $musicRuntimeDeliveryNote = '在线音乐运行环境将在首次使用时下载一次。'
-    $musicRuntimeDownloadBytes = $musicRuntimeDownload.size
-}
-$musicRuntimeDownload | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $packageRoot 'music-runtime-download-artifact.json') -Encoding utf8
 $notificationIdentityRoot = Join-Path $releaseRoot 'notification-identity'
 $notificationIdentityEnabled = Select-String -LiteralPath (Join-Path $releaseRoot 'CMakeCache.txt') -Pattern '^LUME_NOTIFICATION_IDENTITY:BOOL=ON$' -Quiet
 $notificationIdentityMode = 'metadata-only-not-user-ready'
@@ -547,9 +493,7 @@ foreach ($entry in $musicOnlineNotices.GetEnumerator()) {
 Copy-Item -LiteralPath (Join-Path $repoRoot 'native-rebuild\packaging\AcceptanceNotes-seven-features.txt') -Destination (Join-Path $stage 'AcceptanceNotes.txt')
 Add-Content -LiteralPath (Join-Path $stage 'AcceptanceNotes.txt') -Value ("`r`nSource: " + $sourceDescription) -Encoding utf8
 Add-Content -LiteralPath (Join-Path $stage 'AcceptanceNotes.txt') -Value ("notification-identity=" + $notificationIdentityMode) -Encoding utf8
-Add-Content -LiteralPath (Join-Path $stage 'AcceptanceNotes.txt') -Value ("music-runtime=folia-four-platforms; inventory-sha256=" + $musicRuntimeVerification.inventorySha256) -Encoding utf8
-Add-Content -LiteralPath (Join-Path $stage 'AcceptanceNotes.txt') -Value ("music-runtime-delivery=" + $musicRuntimeMode + "; download-bytes=" + $musicRuntimeDownloadBytes) -Encoding utf8
-Add-Content -LiteralPath (Join-Path $stage 'AcceptanceNotes.txt') -Value $musicRuntimeDeliveryNote -Encoding utf8
+Add-Content -LiteralPath (Join-Path $stage 'AcceptanceNotes.txt') -Value 'music-runtime=native-winhttp' -Encoding utf8
 if ($codeSigningEnabled) {
     Add-Content -LiteralPath (Join-Path $stage 'AcceptanceNotes.txt') -Value ("code-signing=selected-certificate; publisher=" + $codeSigningContext.Subject) -Encoding utf8
 }
@@ -966,14 +910,7 @@ $verificationLines = @(
     'clean-path-music-desktop-controls-and-session=pass; offscreen-or-verification; no-widget-show-or-smtc-registration'
     'clean-path-desktop-music-library-manager-close-reopen=pass; real-webview-fake-audio-verification'
     'music-online-provenance-and-license-payload-hashes=pass; licenses/music-online'
-    ("music-runtime=folia-four-platforms; files=" + $musicRuntimeVerification.files + "; packages=" + $musicRuntimeVerification.packages + "; source-files=" + $musicRuntimeVerification.sourceFiles)
-    ("music-runtime-inventory-sha256=" + $musicRuntimeVerification.inventorySha256)
-    ("music-runtime-delivery=" + $musicRuntimeMode + "; archive-bytes=" + $musicRuntimeDownload.size)
-    ("music-runtime-download-sha256=" + $musicRuntimeDownload.sha256)
-    'music-runtime-archive-payload-and-current-source-inventory=pass; every ZIP entry hash verified'
-    'music-runtime-descriptor-payload-hash=pass; included in complete installer extraction verification'
-    if ($BundledMusicRuntime) { 'music-runtime-download-availability=not-required-bundled' }
-    else { 'music-runtime-download-availability=pending-separate-upload-verification' }
+    'music-runtime=native-winhttp; node-runtime=removed'
     'music-background-legacy-conversion=not-run; historical-fixture-not-supplied'
     'music-real-provider-authorization-network-mutations-and-playback=pending-user-verification'
     'music-provider-lyrics=folia-protocols; real-account-coverage-and-t11-offset-ui=pending'

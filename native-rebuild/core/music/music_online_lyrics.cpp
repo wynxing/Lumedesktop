@@ -438,6 +438,45 @@ LocalLyricsResult ParseOnlineLyrics(auth::Provider provider, const auth::Json& r
             if (text.find(u8"\u7EAF\u97F3\u4E50\uFF0C\u8BF7\u6B23\u8D4F") != std::string::npos) return {};
             return ParseTimedLyrics(Detect(text, LyricFormat::Krc), text, {}, duration);
         }
+        if (provider == auth::Provider::Qishui) {
+            Require(!HasCodeError(response, 0), "provider-error");
+            const Json* info = &response;
+            if (response.contains("lyric_entity")) info = &response;
+            else if (response.contains("display_info") && response["display_info"].is_object() &&
+                     response["display_info"].contains("lyric_info"))
+                info = &response["display_info"]["lyric_info"];
+            Require(info->is_object(), "invalid-response");
+            const auto entityIt = info->find("lyric_entity");
+            if (entityIt == info->end() || entityIt->is_null()) return {};
+            Require(entityIt->is_object(), "invalid-response");
+            auto content = Field(*entityIt, "content");
+            content.erase(std::remove(content.begin(), content.end(), '\0'), content.end());
+            if (Trim(content).empty()) return {};
+            Require(content.substr(0, 4) != "krc1", "unsupported-krc-compression");
+            const auto type = Field(*entityIt, "type");
+            const LyricFormat mainFormat = type == "krc" ? LyricFormat::Krc :
+                type == "lrc" ? LyricFormat::Lrc : Detect(content, LyricFormat::Lrc);
+            std::string translation;
+            const auto transIt = info->find("lang_translations");
+            if (transIt != info->end() && !transIt->is_null()) {
+                Require(transIt->is_object(), "invalid-response");
+                const Json* chosen = nullptr;
+                for (const char* lang : {"zh-CN", "ZH-HANS-CN"}) {
+                    const auto it = transIt->find(lang);
+                    if (it != transIt->end() && it->is_object()) { chosen = &*it; break; }
+                }
+                if (!chosen) {
+                    for (auto it = transIt->begin(); it != transIt->end(); ++it) {
+                        if (it.value().is_object()) { chosen = &it.value(); break; }
+                    }
+                }
+                if (chosen) {
+                    translation = Field(*chosen, "content");
+                    translation.erase(std::remove(translation.begin(), translation.end(), '\0'), translation.end());
+                }
+            }
+            return ParseTimedLyrics(mainFormat, content, translation, duration);
+        }
         return {{}, "unsupported-provider"};
     } catch (const std::runtime_error& error) {
         return {{}, error.what()};

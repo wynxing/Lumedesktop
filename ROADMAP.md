@@ -47,10 +47,8 @@
 
 ### Milestone 1：彻底消灭外部重型运行时（Node.js 与辅助宿主）
 
-- [ ] **Issue #3｜下线 Node.js 24 `music-runtime`，统一收口音乐协议到原生层**
-  - **分工**：`主力/开发者`（涉及在线协议签名与加密适配）
-  - **内容**：移除 `native-rebuild/music-runtime/`、`folia_music_runtime.cpp` 与 `folia_runtime_download.cpp`；保留并精简 `platform/windows/music_online_provider.cpp` 与 `music_providers/`（`WinHTTP` + Windows CNG `bcrypt`），补齐汽水音乐适配（如需热更算法层，仅可嵌入 < 600 KB QuickJS 跑纯计算，禁止 `jsdom` 与本地 HTTP server）。
-  - **验收**：运行期进程树中 `node.exe` 数为 0；登录、搜索、歌单、歌词、播放 URL 解析全部可用。
+- [x] **Issue #3｜下线 Node.js 24 `music-runtime`，统一收口音乐协议到原生层**（PR #4 已合入）
+  - 彻底删除 `native-rebuild/music-runtime/` 全部 2,940 个文件及废弃 Folia 运行时代码/文档；通过 Windows CNG `BCRYPT_ECDSA_P256_ALGORITHM` + `WinHTTP` 在 `qishui_account.cpp`、`music_online_provider.cpp`、`music_online_lyrics.cpp` 完整实现汽水音乐鉴权、目录、歌词与音频解析；`lume-v2-tests`、15 项音乐单元测与 Session 1 `--tray-only`（`ws_mb=39.56`、`child_procs=0`、`new_nodes=0`）通过。
 
 - [x] **Issue #4｜合并 `LumeMusicHost.exe`、`LumeIconHost.exe` 与全曲二次解码**（PR #3 已合入）
   - 删除 `apps/music-host/main.cpp`、`platform/windows/organizer/organizer_icon_host.cpp` 与 `platform/windows/music_score_source.{h,cpp}`；音频播放与图标提取收归 `LumeShell.exe` 内进程运行（单一可复用 STA 提取线程 + 启动目标 4 路并发上限）；`release` 降至 `12` 个 `.exe`，`LumeShell.exe` `10,310,144` 字节，`ctest` 1/1（`lume-v2-tests` `3.04s`）及 `lume-organizer-icon-host-test` / `lume-organizer-icons-test` 通过。
