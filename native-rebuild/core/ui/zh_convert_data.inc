@@ -1,7 +1,7 @@
 // Compact cn->tw tables derived from opencc-js 1.4.2 (OpenCC data, Apache-2.0).
 // See native-rebuild/licenses/zh-convert-SOURCES.md. Keys are sorted as UTF-8.
 // Each line is "simplified traditional". Lookup uses the longest matching key.
-// Stage 1 is several literals so each one stays within the 64 KB source limit.
+// Stage 1 is several literals so each one stays within MSVC C2026 (16380 bytes).
 
 static constexpr char kStage1Part0[] = R"ZH(
 㐷 傌
@@ -917,7 +917,8 @@ static constexpr char kStage1Part0[] = R"ZH(
 会上签署 會上簽署
 会上签订 會上簽訂
 会占卜 會占卜
-会合周期 會合週期
+)ZH";
+static constexpr char kStage1Part1[] = R"ZH(会合周期 會合週期
 会吊 會弔
 会干净 會乾淨
 会干扰 會干擾
@@ -1839,7 +1840,8 @@ static constexpr char kStage1Part0[] = R"ZH(
 劈里啪啦 劈里啪啦
 力争上游 力爭上游
 力克制 力剋制
-力征 力征
+)ZH";
+static constexpr char kStage1Part2[] = R"ZH(力征 力征
 劝 勸
 办 辦
 办伙 辦伙
@@ -2758,7 +2760,8 @@ static constexpr char kStage1Part0[] = R"ZH(
 咸宁 咸寧
 咸宁地区 咸寧地區
 咸宁市 咸寧市
-咸安 咸安
+)ZH";
+static constexpr char kStage1Part3[] = R"ZH(咸安 咸安
 咸安区 咸安區
 咸宜 咸宜
 咸宾 咸賓
@@ -3444,8 +3447,7 @@ static constexpr char kStage1Part0[] = R"ZH(
 大钟 大鐘
 大麻里 大麻里
 大麻里乡 大麻里鄉
-)ZH";
-static constexpr char kStage1Part1[] = R"ZH(
+
 天下杂志 天下雜誌
 天克地冲 天剋地衝
 天历 天曆
@@ -3681,7 +3683,8 @@ static constexpr char kStage1Part1[] = R"ZH(
 宁调元 甯調元
 宁越 甯越
 宇宙志 宇宙誌
-守御 守禦
+)ZH";
+static constexpr char kStage1Part4[] = R"ZH(守御 守禦
 安全系数 安全係數
 安吉里科 安吉里科
 安山岩 安山岩
@@ -4605,7 +4608,8 @@ static constexpr char kStage1Part1[] = R"ZH(
 弃 棄
 弃舍 棄捨
 弄干 弄乾
-弄松 弄鬆
+)ZH";
+static constexpr char kStage1Part5[] = R"ZH(弄松 弄鬆
 弄面吃 弄麪喫
 弄鬼吊猴 弄鬼弔猴
 弊幸 弊倖
@@ -5600,7 +5604,8 @@ static constexpr char kStage1Part1[] = R"ZH(
 敲钟 敲鐘
 整出剧 整齣劇
 整出戏 整齣戲
-整只 整隻
+)ZH";
+static constexpr char kStage1Part6[] = R"ZH(整只 整隻
 整周 整週
 整根烟 整根菸
 文丑 文丑
@@ -6672,7 +6677,8 @@ static constexpr char kStage1Part1[] = R"ZH(
 游泳衣 游泳衣
 游泳裤 游泳褲
 游泳课 游泳課
-游泳赛 游泳賽
+)ZH";
+static constexpr char kStage1Part7[] = R"ZH(游泳赛 游泳賽
 游泳镜 游泳鏡
 游泳队 游泳隊
 游泳馆 游泳館
@@ -7234,8 +7240,7 @@ static constexpr char kStage1Part1[] = R"ZH(
 直摆 直襬
 相克 相剋
 相克制 相剋制
-)ZH";
-static constexpr char kStage1Part2[] = R"ZH(
+
 相冲 相沖
 相奸 相姦
 相干 相干
@@ -7818,7 +7823,8 @@ static constexpr char kStage1Part2[] = R"ZH(
 绚 絢
 绛 絳
 络 絡
-络腮胡 絡腮鬍
+)ZH";
+static constexpr char kStage1Part8[] = R"ZH(络腮胡 絡腮鬍
 绝 絕
 绝缘台 絕緣檯
 绞 絞
@@ -9050,7 +9056,8 @@ static constexpr char kStage1Part2[] = R"ZH(
 贺 賀
 贻 貽
 贼 賊
-贽 贄
+)ZH";
+static constexpr char kStage1Part9[] = R"ZH(贽 贄
 贾 賈
 贾后 賈后
 贾里尔 賈里爾
@@ -10335,7 +10342,8 @@ static constexpr char kStage1Part2[] = R"ZH(
 飕 颼
 飖 颻
 飗 飀
-飘 飄
+)ZH";
+static constexpr char kStage1Part10[] = R"ZH(飘 飄
 飙 飆
 飚 飈
 飞 飛
@@ -11979,7 +11987,8 @@ static constexpr char kStage1Part2[] = R"ZH(
 𬸪 鷭
 𬸯 鷿
 𬹼 齘
-𬺈 齮
+)ZH";
+static constexpr char kStage1Part11[] = R"ZH(𬺈 齮
 𬺓 齼
 𰬸 繐
 𰰨 菕
@@ -11995,6 +12004,15 @@ inline std::string ZhJoinStage1() {
     text.append(kStage1Part0);
     text.append(kStage1Part1);
     text.append(kStage1Part2);
+    text.append(kStage1Part3);
+    text.append(kStage1Part4);
+    text.append(kStage1Part5);
+    text.append(kStage1Part6);
+    text.append(kStage1Part7);
+    text.append(kStage1Part8);
+    text.append(kStage1Part9);
+    text.append(kStage1Part10);
+    text.append(kStage1Part11);
     return text;
 }
 
