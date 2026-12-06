@@ -110,4 +110,5 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/acceptance-probes-$<CONFIG>.json"
 else()
 add_subdirectory(tests/v2)
 add_test(NAME lume-v2-tests COMMAND lume-v2-tests)
+set_tests_properties(lume-v2-tests PROPERTIES TIMEOUT 15)
 endif()

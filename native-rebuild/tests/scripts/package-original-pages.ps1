@@ -120,9 +120,9 @@ $identityReuseArgument = '-DLUME_NOTIFICATION_IDENTITY_REUSE_VERSION=' + $identi
 if ($codeSigningEnabled) {
     $signingCMakeCache = Join-Path $packageRoot 'signing-publisher.cmake'
     Write-LumeSigningCMakeCache -Context $codeSigningContext -Path $signingCMakeCache
-    & cmake --preset windows-release -S (Join-Path $repoRoot 'native-rebuild') -C $signingCMakeCache $identityReuseArgument *> $configureLog
+    & cmake --preset windows-release -S (Join-Path $repoRoot 'native-rebuild') -C $signingCMakeCache '-DLUME_BUILD_LEGACY_TESTS=ON' $identityReuseArgument *> $configureLog
 } else {
-    & cmake --preset windows-release -S (Join-Path $repoRoot 'native-rebuild') $identityReuseArgument *> $configureLog
+    & cmake --preset windows-release -S (Join-Path $repoRoot 'native-rebuild') '-DLUME_BUILD_LEGACY_TESTS=ON' $identityReuseArgument *> $configureLog
 }
 if ($LASTEXITCODE -ne 0) { Get-Content -LiteralPath $configureLog -Tail 50; throw 'Release configure failed before packaging' }
 Complete-PackagePhase 'configure-and-prerequisites'
