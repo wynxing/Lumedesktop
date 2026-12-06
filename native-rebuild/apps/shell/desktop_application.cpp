@@ -1391,7 +1391,7 @@ struct DesktopApplication::State {
             if(showManager) {
                 opening=false;visible=true;ready=false;dock.Refresh();
                 window.SetInterfaceScale(applicationSettings.Preferences().interfaceScale);
-                result=window.Run(instance,[this](ui::PageCommand command){Dispatch(command);return std::wstring{};},options.verification,options.readyScript);
+                result=window.Run(instance,[this](ui::PageCommand command){Dispatch(command);return std::wstring{};},options.verification);
                 ui::MusicPageCommand closeMusic;
                 closeMusic.action=ui::MusicAction::Close;
                 music.HandlePage(closeMusic);
@@ -1404,7 +1404,7 @@ struct DesktopApplication::State {
                 wallpaper.HandlePage(releasePreview);
                 account.HandleWallpaper({ui::WallpaperAction::EndStats});
             }
-            // WebView Run consumes its own WM_QUIT and releases all COM ownership.
+            // The native page window consumes its own WM_QUIT and releases COM.
             // Retain this same native composition until its final widget closes.
             // Exit must let GetMessage consume the quit, including a native
             // editor's repost. PostQuitMessage is synthesized only after pending

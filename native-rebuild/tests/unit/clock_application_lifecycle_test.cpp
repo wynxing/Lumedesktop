@@ -2,7 +2,7 @@
 #include "core/settings/settings_types.h"
 #include "core/ui/clock_page_state.h"
 #include "platform/windows/clock_runtime.h"
-#include "platform/windows/webview_page_window.h"
+#include "platform/windows/native_page_window.h"
 
 #include <objbase.h>
 #include <windows.h>
@@ -13,7 +13,7 @@
 namespace {
 using lume::clock::ClockController;
 using lume::platform::windows::NativeClockRuntime;
-using lume::platform::windows::WebViewPageWindow;
+using lume::platform::windows::NativePageWindow;
 
 struct WindowSearch {
     const wchar_t* className;
@@ -41,7 +41,7 @@ bool Expect(bool condition, const char* message) {
 
 struct LifecycleProbe {
     ClockController* controller;
-    WebViewPageWindow* manager;
+    NativePageWindow* manager;
     HWND clockWindow;
     ULONGLONG deadline;
     ULONGLONG closeAt = 0;
@@ -90,7 +90,7 @@ int RunLifecycleTest() {
 
     const HWND clockWindow = FindOwnWindow(L"LumeNativeDesktopClock");
     if (!Expect(clockWindow && controller.Running(), "native clock HWND exists before manager opens")) return 1;
-    WebViewPageWindow manager;
+    NativePageWindow manager;
     LifecycleProbe probe{&controller, &manager, clockWindow, GetTickCount64() + 40000};
     activeProbe = &probe;
     const UINT_PTR timer = SetTimer(nullptr, 0, 50, CheckLifecycle);

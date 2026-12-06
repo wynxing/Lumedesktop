@@ -20,7 +20,6 @@ include(cmake/LayerSessions.cmake)
 include(cmake/LayerApps.cmake)
 
 option(LUME_BUILD_LEGACY_TESTS "Build legacy per-target test executables" OFF)
-option(LUME_BUILD_WEBVIEW_MANAGER_TESTS "Build retired WebView2 manager-page tests" OFF)
 
 if(LUME_BUILD_LEGACY_TESTS)
 add_subdirectory(tests/unit)
@@ -92,22 +91,6 @@ set(lume_acceptance_probe_targets
   lume-diagnostic-report-test
   lume-minimize-animation-test lume-minimize-animation-runtime-test lume-minimize-animation-session-test
   lume-desktop-taskbar-test)
-if(LUME_BUILD_WEBVIEW_MANAGER_TESTS)
-  list(APPEND lume_acceptance_probe_targets
-    lume-interface-scale-window-test
-    lume-webview-page-window-test
-    lume-webview-application-commands-test
-    lume-desktop-dock-settings-test
-    lume-desktop-dynamic-island-test
-    lume-desktop-today-todo-test
-    lume-desktop-organizer-test
-    lume-desktop-settings-account-test
-    lume-desktop-music-preferences-test
-    lume-desktop-music-account-test
-    lume-desktop-music-library-test
-    lume-music-webview-resources-test
-    lume-desktop-reminder-test)
-endif()
 # lume-desktop-minimize-test drives the minimize card, hidden while
 # options.minimizeVisible is false; it still builds for when it returns.
 set(lume_acceptance_probe_json "{\n")

@@ -165,7 +165,6 @@ struct NativePageWindow::State final : std::enable_shared_from_this<State> {
     int referenceDpi = 96;
     int windowedDpi = 96;
     unsigned verificationRasterDpi = 0;
-    std::wstring verificationReadyScript;
     RECT windowed{};
     std::uint64_t startupAt = GetTickCount64();
 
@@ -342,12 +341,7 @@ struct NativePageWindow::State final : std::enable_shared_from_this<State> {
             UpdateVisibility(IsIconic(hwnd) != FALSE);
         }
         DispatchPageCommand(ui::PageCommand::Ready);
-        if (verification && hwnd) {
-            if (!verificationReadyScript.empty()) {
-                diag::Log("native-startup", "verification ready script ignored in native window");
-            }
-            PostMessageW(hwnd, WM_CLOSE, 0, 0);
-        }
+        if (verification && hwnd) PostMessageW(hwnd, WM_CLOSE, 0, 0);
     }
 
     void Close() {
@@ -1517,7 +1511,7 @@ void NativePageWindow::Present() {
 }
 
 int NativePageWindow::Run(HINSTANCE instance, CommandHandler handler, bool verification,
-    const std::wstring& verificationReadyScript, unsigned verificationRasterDpi) {
+    unsigned verificationRasterDpi) {
     const auto initialized = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     if (FAILED(initialized)) return 1;
 
@@ -1534,9 +1528,7 @@ int NativePageWindow::Run(HINSTANCE instance, CommandHandler handler, bool verif
     state_->applicationHandler = applicationHandler_;
     state_->visibilityHandler = visibilityHandler_;
 
-    if (verification) {
-        state_->verificationReadyScript = verificationReadyScript;
-        if (verificationRasterDpi) {
+    if (verification && verificationRasterDpi) {
             if (verificationRasterDpi != 96 && verificationRasterDpi != 120 &&
                 verificationRasterDpi != 144 && verificationRasterDpi != 192) {
                 state_.reset();
@@ -1544,7 +1536,6 @@ int NativePageWindow::Run(HINSTANCE instance, CommandHandler handler, bool verif
                 return 1;
             }
             state_->verificationRasterDpi = verificationRasterDpi;
-        }
     }
 
     WNDCLASSEXW windowClass{};

@@ -418,13 +418,13 @@ void TestNativePageUi() {
                     return LR"({"version":1,"type":"app-settings-state","uiTheme":"light-blue"})";
                 }
                 return {};
-            }, true, L"window.close();");
+            }, true);
     });
     windowThread.join();
     const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::steady_clock::now() - started).count();
     Expect(winResult == 0 && gotReady && elapsedMs < 2000,
-           "NativePageWindow verification run emits Ready, paints first frame, and closes even with legacy script");
+           "NativePageWindow verification run emits Ready, paints first frame, and closes");
 }
 }  // namespace
 

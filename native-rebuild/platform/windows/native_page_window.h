@@ -31,7 +31,7 @@ public:
     void ConfigureMusicFonts(std::wstring fontDirectory, MusicFontAssetLookup lookup = {});
     void ConfigureMusicDrop(MusicDropHandler handler);
     int Run(HINSTANCE instance, CommandHandler handler, bool verification = false,
-        const std::wstring& verificationReadyScript = {}, unsigned verificationRasterDpi = 0);
+        unsigned verificationRasterDpi = 0);
     void RequestClose();
     void SetGameCovered(bool covered);
     void Post(const std::wstring& message);

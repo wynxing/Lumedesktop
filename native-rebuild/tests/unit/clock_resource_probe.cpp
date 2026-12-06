@@ -1,7 +1,7 @@
 #include "core/clock/clock_controller.h"
 #include "core/ui/clock_page_state.h"
 #include "platform/windows/clock_runtime.h"
-#include "platform/windows/webview_page_window.h"
+#include "platform/windows/native_page_window.h"
 #include "process_memory_snapshot.h"
 
 #include <objbase.h>
@@ -15,7 +15,7 @@
 namespace {
 using lume::clock::ClockController;
 using lume::platform::windows::NativeClockRuntime;
-using lume::platform::windows::WebViewPageWindow;
+using lume::platform::windows::NativePageWindow;
 
 HWND FindOwnWindow(const wchar_t* className) {
     struct Search { const wchar_t* name; HWND found; } search{className, nullptr};
@@ -34,7 +34,7 @@ HWND FindOwnWindow(const wchar_t* className) {
 struct Probe {
     std::filesystem::path phasePath;
     ClockController* controller = nullptr;
-    WebViewPageWindow* manager = nullptr;
+    NativePageWindow* manager = nullptr;
     HWND clockWindow = nullptr;
     ULONGLONG stageAt = 0;
     ULONGLONG deadline = 0;
@@ -138,7 +138,7 @@ int Run(const std::filesystem::path& phasePath, int rounds, DWORD dwellMs,
     int saves = 0;
     ClockController controller(lume::settings::ClockSettings{}, runtime,
         [&](const lume::settings::ClockSettings&) { ++saves; return true; });
-    WebViewPageWindow manager;
+    NativePageWindow manager;
     Probe probe;
     probe.phasePath = phasePath;
     probe.controller = &controller;
