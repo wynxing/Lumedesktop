@@ -1709,6 +1709,7 @@ Json Execute(Provider provider, std::string_view action, const Json& arguments,
             PageNumber(arguments, "/limit", 50, 100, true), {}, nullptr};
         DeviceLease device(provider,context.secrets,context.scope,cancelled);
         Json result;
+        if (provider == Provider::Qishui) Fail("unsupported");
         if (action == "likes") {
             const auto ids = context.LikedSnapshot(true);
             if (!ids.is_array()) Fail("unavailable");
@@ -1719,6 +1720,7 @@ Json Execute(Provider provider, std::string_view action, const Json& arguments,
             case Provider::Netease: result = context.Netease(action, arguments); break;
             case Provider::QQ: result = context.QQ(action, arguments); break;
             case Provider::Kugou: result = context.Kugou(action, arguments); break;
+            case Provider::Qishui: Fail("unsupported");
             }
         }
         if (action == "home" || action == "explore" || action == "playlist" || action == "search" ||
