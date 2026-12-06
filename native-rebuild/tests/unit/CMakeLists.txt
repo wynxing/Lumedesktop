@@ -1468,14 +1468,6 @@ set_tests_properties(lume-desktop-almanac-test PROPERTIES TIMEOUT 50 RUN_SERIAL 
 # Local diagnostic probe (not a test, not packaged): read-only provider queries
 # against the signed-in accounts, written redacted to a JSON lines file.
 add_executable(lume-music-diag-probe ${CMAKE_CURRENT_SOURCE_DIR}/../tools/music_diag_probe.cpp)
-
-# Explicit local probe through the production bundled-runtime selection and login entry.
-add_executable(lume-music-runtime-package-probe EXCLUDE_FROM_ALL ${CMAKE_CURRENT_SOURCE_DIR}/../tools/music_runtime_package_probe.cpp)
-target_link_libraries(lume-music-runtime-package-probe PRIVATE lume-music-accounts)
-target_compile_definitions(lume-music-runtime-package-probe PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
-if(MSVC)
-  target_compile_options(lume-music-runtime-package-probe PRIVATE /utf-8)
-endif()
 target_link_libraries(lume-music-diag-probe PRIVATE lume-music-online lume-music-host-audio mfplat mfreadwrite mfuuid ole32 wininet)
 target_compile_definitions(lume-music-diag-probe PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
 if(MSVC)
