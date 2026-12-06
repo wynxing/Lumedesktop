@@ -230,9 +230,10 @@ std::string Https(std::string url, Provider provider, bool media = false) {
         provider == Provider::QQ ? suffix("qq.com") || suffix("qqmusic.com") :
         provider == Provider::Qishui ? (suffix("365yg.com") || suffix("douyinvod.com") || suffix("douyinscdn.com") ||
             suffix("bytefcdn.com") || suffix("bytecdn.cn") || suffix("byteicdn.com") || suffix("ibytedtos.com") ||
-            suffix("pstatp.com") || suffix("snssdk.com") || suffix("bytedance.com") || suffix("bytetos.com") ||
-            suffix("volcvideo.com") || suffix("volccdn.com") || suffix("volces.com") || suffix("volcengineapi.com") ||
-            suffix("douyin.com") || suffix("qishui.com") || suffix("zijieapi.com") || suffix("zjcdn.com")) :
+            suffix("pstatp.com") || suffix("snssdk.com") || suffix("bytedance.com") || suffix("bytedanceapi.com") ||
+            suffix("bytetos.com") || suffix("volcvideo.com") || suffix("volccdn.com") || suffix("volces.com") ||
+            suffix("volcengineapi.com") || suffix("douyin.com") || suffix("qishui.com") || suffix("zijieapi.com") ||
+            suffix("zjcdn.com")) :
         suffix("kugou.com");
     if (media && !allowed) return {};
     // Artwork is provider-controlled, but private/literal hosts and credentials are never accepted.

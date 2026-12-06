@@ -107,6 +107,7 @@ constexpr Route Routes[] = {
     {Provider::Qishui, "GET", "pstatp.com", "", false, true},
     {Provider::Qishui, "GET", "snssdk.com", "", false, true},
     {Provider::Qishui, "GET", "bytedance.com", "", false, true},
+    {Provider::Qishui, "GET", "bytedanceapi.com", "", false, true},
     {Provider::Qishui, "GET", "bytetos.com", "", false, true},
     {Provider::Qishui, "GET", "volcvideo.com", "", false, true},
     {Provider::Qishui, "GET", "volccdn.com", "", false, true},
