@@ -2,7 +2,6 @@
 #include "platform/windows/music_provider_credentials.h"
 #include "platform/windows/music_provider_http.h"
 #include "platform/windows/music_login_diagnosis.h"
-#include "platform/windows/folia_music_runtime.h"
 #include <windows.h>
 #include <algorithm>
 #include <array>
@@ -179,8 +178,6 @@ struct MusicProviderAccountSession::Impl {
         condition.notify_all();
     }
     void CancelLocked(Entry& entry) {
-        if (options.runtime && (entry.pending || entry.polling || entry.reply.status == "authorizing"))
-            options.runtime->CancelLogin(Providers[static_cast<std::size_t>(&entry - entries.data())], entry.generation.load());
         if (entry.action == "restore" && (entry.pending || entry.reply.status == "loading"))
             entry.initialized = false;
         ++entry.generation;
@@ -253,12 +250,11 @@ struct MusicProviderAccountSession::Impl {
         entry.request = command.request;
         if (command.action != "cancel") entry.initialized = true;
         entry.action = command.action;
-        if (command.action == "begin" || command.action == "refresh") preparationFailed = false;
         if (command.action != "cancel") {
             entry.pending = true;
             entry.reply.status = "loading";
             entry.reply.error.clear();
-            entry.expires = Clock::now() + (command.provider == Provider::Qishui ? std::chrono::milliseconds(300000) : options.qrLifetime);
+            entry.expires = Clock::now() + options.qrLifetime;
             StartLocked();
         }
         ChangedLocked();
@@ -303,124 +299,7 @@ struct MusicProviderAccountSession::Impl {
         if (identity.empty()) Clear(provider);
         else Save(provider, identity);
     }
-    void RunRuntime(std::size_t index, std::uint64_t generation, const std::string& action, Clock::time_point expires) {
-        auto& entry = entries[index];
-        const auto provider = Providers[index];
-        const auto superseded = [&] { return (action != "logout" && stopped.load()) || entry.generation.load() != generation; };
-        const auto expired = [&] { return (action == "begin" || action == "poll" || action == "reopen") && Clock::now() >= expires; };
-        const Cancelled cancel = [&] { return superseded() || expired(); };
-        Reply reply;
-        try {
-            const auto json = options.runtime->Request("auth", provider,
-                {{"operation", action == "restore" ? "refresh" : action}, {"attempt", generation}}, cancel);
-            reply.status = json.value("status", "error"); reply.phase = json.value("phase", "");
-            reply.userId = json.value("userId", ""); reply.displayName = json.value("displayName", "");
-            reply.qrImage = json.value("qrImage", ""); reply.qrText = json.value("qrText", "");
-            reply.error = json.value("error", ""); reply.avatarUrl = json.value("avatarUrl", "");
-            reply.loginMode = json.value("loginMode", "qr");
-            if (!PublicImageUrl(reply.avatarUrl)) reply.avatarUrl.clear();
-            for (const auto& member : json.value("memberships", Json::array())) {
-                reply.memberships.push_back({member.value("kind", ""), member.value("label", ""),
-                    member.value("level", std::int64_t{0}), member.value("active", false),
-                    member.value("iconUrl", ""), member.value("expiresAt", std::int64_t{0})});
-            }
-            if (!PublicReply(reply)) throw std::runtime_error("invalid-response");
-            if (action == "begin" && reply.status == "authorizing" && reply.loginMode == "qr" &&
-                (reply.qrImage.empty() == reply.qrText.empty())) throw std::runtime_error("invalid-response");
-        } catch (const std::exception& error) {
-            reply = ErrorReply(error.what());
-            if (!PublicReply(reply)) reply.error = "service";
-        } catch (...) { reply = ErrorReply("service"); }
-        std::lock_guard lock(mutex);
-        if (superseded()) return;
-        if (expired()) { options.runtime->CancelLogin(provider, generation); reply = ErrorReply("expired"); reply.status = "expired"; }
-        if (reply.status == "authorizing" && reply.loginMode == "qr" &&
-            reply.qrImage.empty() && reply.qrText.empty()) {
-            reply.qrImage = entry.reply.qrImage;
-            reply.qrText = entry.reply.qrText;
-        }
-        if (action == "poll" && reply.status == "error" && RetryablePoll(reply.error) && entry.pollFailures < 3) {
-            ++entry.pollFailures; entry.polling = true;
-            entry.due = std::min(expires, Clock::now() + std::min(options.pollInterval * (1 << (entry.pollFailures - 1)), std::chrono::milliseconds(5000)));
-            return;
-        }
-        entry.pollFailures = 0;
-        if (action == "refresh" && reply.status == "error" && entry.committed.status == "signed-in") {
-            const auto error = reply.error; reply = entry.committed; reply.status = "error"; reply.error = error;
-        }
-        entry.polling = reply.status == "authorizing";
-        if (entry.polling) entry.due = std::min(expires, Clock::now() + options.pollInterval);
-        else { reply.qrImage.clear(); reply.qrText.clear(); reply.phase.clear(); }
-        if (reply.status == "signed-in" || reply.status == "signed-out" ||
-            ((action == "restore" || action == "refresh") && reply.status == "expired")) entry.committed = reply;
-        entry.reply = std::move(reply); ChangedLocked();
-    }
-    bool PrepareRuntime(std::size_t index, std::uint64_t generation, const std::string& action,
-                        Clock::time_point& expires) {
-        if (!options.runtime && !options.prepareRuntime) return true;
-        auto& entry = entries[index];
-        const Cancelled cancelled = [&] {
-            return (action != "logout" && stopped.load()) || entry.generation.load() != generation;
-        };
-        try {
-            CheckCancelled(cancelled);
-            const bool available = options.runtime ? options.runtime->Available() : runtimePrepared;
-            if (!available) {
-                {
-                    std::lock_guard lock(mutex);
-                    if (cancelled()) return false;
-                    // One failed download must not be repeated by the remaining
-                    // providers' queued restores or by passive state delivery.
-                    if (action == "restore" && preparationFailed) {
-                        entry.reply = ErrorReply("runtime-download"); ChangedLocked(); return false;
-                    }
-                }
-                const auto phase = [&](std::string_view value) {
-                    if (value != "downloading" && value != "extracting") return;
-                    std::lock_guard lock(mutex);
-                    if (cancelled()) return;
-                    for (auto& pending : entries) if (pending.reply.status == "loading" && pending.action != "logout") {
-                        pending.reply.phase = value;
-                        pending.reply.qrImage.clear(); pending.reply.qrText.clear();
-                    }
-                    ChangedLocked();
-                };
-                if (options.prepareRuntime) options.prepareRuntime(cancelled, phase);
-                else options.runtime->Prepare(cancelled, phase);
-                CheckCancelled(cancelled);
-                std::lock_guard lock(mutex);
-                if (cancelled()) return false;
-                runtimePrepared = true; preparationFailed = false;
-                for (auto& pending : entries) {
-                    if (pending.reply.status == "loading") pending.reply.phase.clear();
-                    // Retry also restores the other platforms' saved accounts.
-                    if (&pending != &entry && pending.action == "restore" && pending.reply.error == "runtime-download") {
-                        pending.pending = true; pending.reply = {}; pending.reply.status = "loading";
-                        ++pending.generation;
-                    }
-                }
-                ChangedLocked();
-            }
-            if (action == "begin") {
-                std::lock_guard lock(mutex);
-                if (cancelled()) return false;
-                expires = Clock::now() + (Providers[index] == Provider::Qishui ? std::chrono::milliseconds(300000) : options.qrLifetime);
-                entry.expires = expires;
-            }
-            return true;
-        } catch (...) {
-            std::lock_guard lock(mutex);
-            if (cancelled()) return false;
-            preparationFailed = true;
-            entry.reply = ErrorReply("runtime-download");
-            entry.polling = false;
-            ChangedLocked();
-            return false;
-        }
-    }
     void RunOne(std::size_t index, std::uint64_t generation, const std::string& action, Clock::time_point expires) {
-        if (!PrepareRuntime(index, generation, action, expires)) return;
-        if (options.runtime) { RunRuntime(index, generation, action, expires); return; }
         auto& entry = entries[index];
         const auto provider = Providers[index];
         const auto superseded = [&] {
@@ -479,7 +358,7 @@ struct MusicProviderAccountSession::Impl {
             if (superseded()) return;
             const std::string error = failure.what();
             reply = ErrorReply(storage ? "storage" :
-                error == "network" || error == "service" ? error : "invalid-response");
+                error == "network" || error == "service" || error == "unsupported" ? error : "invalid-response");
         } catch (...) { reply = ErrorReply(storage ? "storage" : "invalid-response"); }
         // Folia-style self-check: when the QR fetch fails on the network, name the
         // broken link instead of a generic error. It probes for seconds, so it runs
@@ -636,7 +515,6 @@ struct MusicProviderAccountSession::Impl {
     std::atomic<bool> stopped{false};
     std::uint64_t revision = 0;
     bool notification = false, closed = false, finished = true;
-    bool preparationFailed = false, runtimePrepared = false;
 };
 
 MusicProviderAccountSession::MusicProviderAccountSession(MusicProviderAccountOptions options)
@@ -669,7 +547,7 @@ std::optional<MusicProviderCredentialLease> MusicProviderAccountSession::Acquire
         lease.userId = entry.committed.userId;
     }
     try {
-        lease.credentials = impl_->options.runtime ? Json{{"runtime", "folia"}} : impl_->Load(provider);
+        lease.credentials = impl_->Load(provider);
         if (!lease.credentials.is_object() || lease.credentials.empty() || !IsCurrent(lease)) return {};
         return lease;
     } catch (...) { return {}; }
