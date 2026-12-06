@@ -32,12 +32,6 @@ template<class F>bool Until(F&& condition) {
     while(!condition()&&GetTickCount64()<end)Sleep(2);
     return condition();
 }
-bool Stopped(unsigned pid) {
-    const auto process=OpenProcess(SYNCHRONIZE,FALSE,pid);
-    if(!process)return true;
-    const auto status=WaitForSingleObject(process,1000);CloseHandle(process);
-    return status==WAIT_OBJECT_0;
-}
 template<class T>struct Com {
     T* value=nullptr;
     ~Com(){if(value)value->Release();}
@@ -291,45 +285,25 @@ int main(int argc,char**) {
     const auto root=std::filesystem::path(executable).parent_path();
     if(argc>1)return ProbeIcons(root);
     VerifyRealWorkingDirectories(folderFixture.directory,executable);
-    const auto fixture=(root/L"lume-organizer-icon-fixture.exe").wstring();
     const auto actual=std::wstring(windows)+L"\\explorer.exe";
     std::atomic_bool cancelled{false};
     Check(SUCCEEDED(CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED)),"COM for isolated shortcut fixture");
-    VerifyShortcutPixels(actual,fixture,cancelled);
+    VerifyShortcutPixels(actual,L"",cancelled);
     CoUninitialize();
-    Check(OrganizerIconExtractor::ActiveHosts()==0,"disabled extraction has no child");
+    Check(OrganizerIconExtractor::ActiveHosts()==0&&OrganizerIconExtractor::PendingCleanup()==0,
+        "in-process extraction has no helper");
     {
         OrganizerIconExtractor extractor;
         const auto icon=extractor.Read(actual,cancelled);
-        Check(icon&&!icon->pixels.empty(),"production helper reads a real Shell icon");
-        const auto pid=extractor.ProcessId();
-        Check(pid!=0&&pid!=GetCurrentProcessId()&&OrganizerIconExtractor::ActiveHosts()==1,"extraction runs outside application");
-        Check(extractor.Read(actual,cancelled)!=nullptr&&extractor.ProcessId()==pid,"finite batch reuses one helper");
-        extractor.Stop();
-        Check(Stopped(pid)&&OrganizerIconExtractor::ActiveHosts()==0,"batch end reaps actual child process");
-    }
-    {
-        OrganizerIconExtractor extractor(fixture,10000);
-        std::shared_ptr<const WidgetBitmap> result;
-        std::thread worker([&]{result=extractor.Read(L"C:\\blocked",cancelled);});
-        Check(Until([]{return OrganizerIconExtractor::ActiveHosts()==1;}),"uncooperative Shell fixture started");
-        Sleep(80);
-        const auto child=OpenProcess(SYNCHRONIZE,FALSE,extractor.ProcessId());
-        Check(child!=nullptr,"hold actual hung child process handle");
-        const auto begin=GetTickCount64();cancelled=true;worker.join();
-        Check(!result&&GetTickCount64()-begin<1000&&OrganizerIconExtractor::ActiveHosts()==0,
-              "cancellation terminates uncooperative helper without waiting for Shell");
-        Check(WaitForSingleObject(child,0)==WAIT_OBJECT_0,"cancelled child really exited");
-        CloseHandle(child);
+        Check(icon&&!icon->pixels.empty(),"in-process reader returns a real Shell icon");
+        Check(extractor.ProcessId()==0&&OrganizerIconExtractor::ActiveHosts()==0,"extraction stays in this process");
+        const auto again=extractor.Read(actual,cancelled);
+        Check(again&&again.get()==icon.get(),"a repeated icon is served from the LRU");
+        Check(extractor.Stop(),"stop is safe");
+        cancelled=true;
+        Check(!extractor.Read(actual,cancelled),"a cancelled read returns nothing");
         cancelled=false;
-    }
-    for(const auto* path:{L"C:\\blocked",L"C:\\crash",L"C:\\malformed"}) {
-        OrganizerIconExtractor extractor(fixture,150);
-        const auto begin=GetTickCount64();
-        Check(!extractor.Read(path,cancelled),"timeout, crash or malformed pixels fail closed");
-        Check(GetTickCount64()-begin<2000&&OrganizerIconExtractor::ActiveHosts()==0,
-              "failed decoder releases helper and IPC handles");
-        Check(extractor.Read(actual,cancelled)!=nullptr,"failed extraction recovers with a fresh helper");
+        Check(!extractor.Read(L"C:\\lume-no-such-icon.ico",cancelled),"a missing icon fails closed");
     }
     const auto batch=[&]{
         OrganizerIconCache cache;

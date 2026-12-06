@@ -281,7 +281,7 @@ $probeManifestPath = Join-Path $releaseRoot 'acceptance-probes-Release.json'
 $probeManifest = Get-Content -LiteralPath $probeManifestPath -Raw | ConvertFrom-Json
 Copy-Item -LiteralPath $probeManifestPath -Destination (Join-Path $packageRoot 'acceptance-probes-Release.json')
 $probeSources = @{}
-foreach ($name in (@('lume-webview-page-window-test', 'lume-organizer-icon-fixture') + $settingsAccountProbes + $installerProbes + $updateProbes + $acceptanceProbes + $musicProbes)) {
+foreach ($name in (@('lume-webview-page-window-test') + $settingsAccountProbes + $installerProbes + $updateProbes + $acceptanceProbes + $musicProbes)) {
     if ($name -eq 'minimize-runtime-test32') {
         if ($WallpaperValidationOnly) { continue }
         $source = Join-Path $animationTools 'minimize-runtime-test32.exe'
@@ -308,7 +308,7 @@ foreach ($entry in (Get-Content -LiteralPath (Join-Path $packageRoot 'acceptance
     $probeHashes[$entry.target] = $entry.sha256
 }
 New-Item -ItemType Directory -Force -Path $stage, $outputRoot, $extractRoot, (Split-Path $output -Parent) | Out-Null
-$products = @('LumeLauncher.exe', 'LumeShell.exe', 'LumeMusicHost.exe', 'LumeIconHost.exe', 'LumeGlass.dll', 'LumeGlass.NOTICE',
+$products = @('LumeLauncher.exe', 'LumeShell.exe', 'LumeGlass.dll', 'LumeGlass.NOTICE',
   'WebView2Loader.dll', 'WebView2-LICENSE.txt', 'WebView2-NOTICE.txt',
   'LumeMinimizeHost32.exe', 'LumeMinimizeHost64.exe', 'LumeMinimizeHook32.dll', 'LumeMinimizeHook64.dll',
   'LumeMinimize.NOTICE.md', 'LumeMinimize.SOURCES.md')
@@ -706,7 +706,6 @@ if ($IncludeWallpaperValidationRuntime) {
 }
 Complete-PackagePhase 'wallpaper-runtime-smoke'
 # Test executable is copied only to the verification extraction, never to the installer.
-Copy-Item -LiteralPath $probeSources['lume-organizer-icon-fixture'] -Destination (Join-Path $extractRoot '{app}\lume-organizer-icon-fixture.exe')
 $probe = Join-Path $extractRoot '{app}\lume-webview-page-window-test.exe'
 Copy-Item -LiteralPath $probeSources['lume-webview-page-window-test'] -Destination $probe
 $info = [System.Diagnostics.ProcessStartInfo]::new()
@@ -872,7 +871,7 @@ foreach ($run in $acceptanceRuns) {
     } elseif ($name -eq 'lume-island-notification-audio-test') {
         '"' + (Join-Path $extractRoot '{app}\ui\assets\notifications\off-work-squidward.wav') + '"'
     } elseif ($name -eq 'lume-music-host-integration-test') {
-        '"' + (Join-Path $extractRoot '{app}\LumeMusicHost.exe') + '"'
+        'in-process'
     } elseif ($name -eq 'lume-music-desktop_controls-test') {
         '"' + (Join-Path $packageRoot 'music-desktop-artifacts') + '"'
     } elseif ($name -eq 'lume-update-notification-session-test' -or $name -eq 'lume-desktop-update-notification-test') {

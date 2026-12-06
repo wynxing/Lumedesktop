@@ -5,12 +5,12 @@
 #include <string>
 
 namespace lume::platform::windows {
-// Opens Shell targets outside LumeShell so broken third-party shell
-// extensions cannot be loaded into the main process.
+// Opens a Shell target on the calling thread. Icon extraction no longer
+// starts LumeIconHost.exe.
 bool OpenOrganizerTarget(const std::wstring&);
 
-// A finite extraction batch owns one helper. A blocked third-party Shell
-// extension can only block that disposable process, never the application.
+// Extracts icons on the calling thread and keeps a small LRU of the results.
+// The executable argument is accepted and ignored. ActiveHosts() is always 0.
 class OrganizerIconExtractor final {
 public:
     explicit OrganizerIconExtractor(std::wstring executable={},unsigned timeoutMs=2500);

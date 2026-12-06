@@ -3,13 +3,15 @@
 #include "core/music/music_host_protocol.h"
 
 #include <cstdint>
-#include <chrono>
 #include <functional>
+#include <memory>
+#include <mutex>
 #include <string>
 
 namespace lume::music {
 
 struct MusicHostClientOptions {
+    // Kept so existing callers can still name a host. Playback does not launch it.
     std::wstring executable;
     std::uint32_t timeoutMs = 1000;
     std::uint32_t loadTimeoutMs = 10000;
@@ -30,16 +32,13 @@ public:
     bool Running() const noexcept;
 
 private:
-    bool Transfer(bool write, void* buffer, std::uint32_t bytes,
-                  std::chrono::steady_clock::time_point deadline,
-                  const std::function<bool()>& cancelled);
-    bool Connect();
-    void StopProcess();
+    struct Engine;
 
     MusicHostClientOptions options_;
     EventHandler handler_;
-    void* pipe_ = reinterpret_cast<void*>(-1);
-    void* process_ = nullptr;
+    std::unique_ptr<Engine> engine_;
+    mutable std::mutex mutex_;
+    bool running_ = false;
 };
 
 }  // namespace lume::music

@@ -2,6 +2,7 @@
 #include "core/music/music_model.h"
 #include "core/settings/json_settings_codec.h"
 #include "core/window/screen_fit.h"
+#include "platform/windows/music_host_client.h"
 
 #include <cstdlib>
 #include <iostream>
@@ -81,6 +82,37 @@ void TestMusicProtocol() {
     Expect(!lume::music::DecodeHostCommand("{\"action\":\"nope\"}").has_value(),
            "a command without the required fields is rejected");
 }
+
+void TestInProcessMusicHost() {
+    lume::music::MusicHostClient client({});
+    Expect(!client.Running(), "a new host client is stopped");
+    std::string latest;
+    Expect(client.Start([&](std::string event) { latest = std::move(event); }),
+           "the host starts inside this process");
+    Expect(client.Running(), "start marks the host running");
+    Expect(!client.Send("not-a-command"), "an invalid frame is rejected");
+    Expect(client.Running(), "an invalid frame does not stop the host");
+    lume::music::HostCommand command;
+    command.session = "v2";
+    command.sequence = 1;
+    command.action = "hello";
+    Expect(client.Send(lume::music::EncodeHostCommand(command)), "hello is accepted");
+    Expect(latest.find("\"status\":\"empty\"") != std::string::npos, "hello reports an empty engine");
+    command.sequence = 2;
+    command.action = "load";
+    command.source = "C:\\bad\"track.wav";
+    Expect(client.Send(lume::music::EncodeHostCommand(command)), "load of a rejected source returns an event");
+    Expect(latest.find("load-failed") != std::string::npos, "a rejected source fails without a sound device");
+    command.sequence = 3;
+    command.action = "play";
+    command.source.clear();
+    Expect(client.Send(lume::music::EncodeHostCommand(command)), "play without a track returns an event");
+    Expect(latest.find("not-loaded") != std::string::npos, "play stays not-loaded");
+    client.Stop();
+    Expect(!client.Running(), "stop clears the in-process host");
+    client.Stop();
+    Expect(!client.Send(lume::music::EncodeHostCommand(command)), "send after stop fails");
+}
 }  // namespace
 
 int main() {
@@ -88,6 +120,7 @@ int main() {
     TestScreenFit();
     TestMusicModel();
     TestMusicProtocol();
+    TestInProcessMusicHost();
     std::cout << "lume-v2-tests passed\n";
     return 0;
 }
