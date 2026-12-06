@@ -2,9 +2,17 @@
 #include "core/music/music_host_protocol.h"
 #include "core/music/music_model.h"
 #include "core/settings/json_settings_codec.h"
+#include "core/ui/account_page_protocol.h"
+#include "core/ui/application_settings_page_protocol.h"
+#include "core/ui/music_library_protocol.h"
+#include "core/ui/music_page_protocol.h"
+#include "core/ui/wallpaper_page_protocol.h"
 #include "core/window/screen_fit.h"
 #include "platform/windows/music_online_provider.h"
 #include "platform/windows/music_provider_http.h"
+#include "platform/windows/native_page_window.h"
+#include "platform/windows/native_ui/native_page_model.h"
+#include "platform/windows/native_ui/native_ui_controls.h"
 #include "core/music/music_online_lyrics.h"
 
 #include "platform/windows/music_host_client.h"
@@ -12,6 +20,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdlib>
 #include <iostream>
 #include <memory>
@@ -313,6 +322,92 @@ void TestStuckIconExtract() {
     VerifyStuckIconExtract(true);
     VerifyBoundedIconWorkers();
 }
+
+void TestNativePageUi() {
+    using namespace lume::platform::windows::native_ui;
+
+    const auto emptyRange = ComputeVirtualGridRange(0, 4, 190.f, 14.f, 0.f, 500.f);
+    Expect(emptyRange.firstIndex == 0 && emptyRange.endIndex == 0 && emptyRange.totalHeight == 0.f,
+           "empty virtual grid produces zero range");
+
+    const auto range = ComputeVirtualGridRange(100, 4, 190.f, 14.f, 408.f, 420.f, 1);
+    Expect(range.firstIndex == 4 && range.endIndex <= 28 && range.totalHeight > 4000.f,
+           "virtual grid culls rows outside scrolled viewport");
+
+    const auto darkPal = MakeThemePalette(true);
+    const auto lightPal = MakeThemePalette(false);
+    Expect(darkPal.dark && !lightPal.dark && darkPal.backdropTint.r < lightPal.backdropTint.r,
+           "theme palette contrasts dark and light Mica tints");
+
+    UiInteractionState ui;
+    bool clicked = false;
+    float slidValue = -1.f;
+    std::vector<UiControl> ctrls;
+    UiControl btn{"btn.1", ControlKind::Button, {10.f, 10.f, 100.f, 30.f}, L"Go"};
+    btn.onClick = [&] { clicked = true; };
+    ctrls.push_back(std::move(btn));
+
+    UiControl sld{"sld.1", ControlKind::Slider, {10.f, 60.f, 200.f, 20.f}};
+    sld.minVal = 50.f;
+    sld.maxVal = 75.f;
+    sld.onSlide = [&](float v) { slidValue = v; };
+    ctrls.push_back(std::move(sld));
+
+    Expect(ui.OnMouseMove(ctrls, 20.f, 20.f) && ui.hoverId == "btn.1", "hover tracks button");
+    Expect(ui.OnMouseDown(ctrls, 20.f, 20.f) && ui.OnMouseUp(ctrls, 20.f, 20.f) && clicked,
+           "button fires onClick inside hit bounds");
+    Expect(ui.OnMouseDown(ctrls, 110.f, 70.f) && std::abs(slidValue - 62.5f) < 0.1f,
+           "slider maps midpoint to 62.5");
+    ui.OnMouseUp(ctrls, 110.f, 70.f);
+
+    NativePageModel model;
+    Expect(model.ApplyMessage(LR"({"version":1,"type":"app-settings-state","language":"en","uiTheme":"light-blue","interfaceScale":65,"balancedMode":true})"),
+           "app-settings-state updates model");
+    Expect(!model.IsDarkTheme() && model.appSettings.interfaceScale == 65 && model.Tr(L"中文", L"English") == L"English",
+           "model reflects light theme, scale, and localization");
+
+    Expect(model.ApplyMessage(LR"({"version":1,"type":"wallpaper-state","catalog":[{"id":"w1","title":"Cyber City","kind":"video"},{"id":"w2","title":"Ocean","kind":"image"}],"library":[{"id":"w1","title":"Cyber City","kind":"video"}],"likedIds":["w2"],"displays":[{"id":"1","name":"Main","primary":true,"state":"playing"}]})"),
+           "wallpaper-state merges library and catalog");
+    Expect(model.MergedWallpapers().size() == 2, "merged catalog deduplicates library item");
+    model.wallpaperFilter = WallpaperFilter::Liked;
+    Expect(model.MergedWallpapers().size() == 1 && model.MergedWallpapers()[0].id == "w2",
+           "liked filter selects w2");
+    model.wallpaperFilter = WallpaperFilter::All;
+    model.wallpaperSearch = L"cyber";
+    Expect(model.MergedWallpapers().size() == 1 && model.MergedWallpapers()[0].id == "w1",
+           "case-insensitive wallpaper search narrows results");
+
+    Expect(model.ApplyMessage(LR"({"version":1,"type":"navigate","page":"clock"})"), "navigate jumps to clock widget");
+    Expect(model.activePage == NavPage::Widgets && model.selectedWidgetId == "clock", "navigate updates active widget");
+    Expect(model.ApplyMessage(LR"({"version":1,"type":"clock-state","enabled":true,"running":true,"locked":false})"),
+           "clock-state updates widget status");
+    Expect(model.FindWidget("clock") && model.FindWidget("clock")->enabled && model.FindWidget("clock")->running,
+           "clock widget state matches message");
+
+    Expect(lume::ui::ParseApplicationSettingsPageJson(NativePageModel::BuildAppSettingsStringCommand("uiTheme", "dark-violet")).has_value(),
+           "app-settings command round-trips parser");
+    Expect(lume::ui::ParseAccountPageJson(NativePageModel::BuildAccountCommand("updateName", L"Alice")).has_value(),
+           "account command round-trips parser");
+    Expect(lume::ui::ParseMusicPageJson(NativePageModel::BuildMusicCommand("toggle")).has_value(),
+           "music toggle command round-trips parser");
+    Expect(lume::ui::ParseMusicLibraryCommand(NativePageModel::BuildMusicLibraryCommand("snapshot")).has_value(),
+           "music-library command round-trips parser");
+    Expect(lume::ui::ParseWallpaperPageJson(L"{\"version\":1,\"scope\":\"wallpaper\",\"action\":\"refresh\"}").has_value(),
+           "wallpaper command parser healthy");
+
+    lume::platform::windows::NativePageWindow pageWindow;
+    bool gotReady = false;
+    const auto started = std::chrono::steady_clock::now();
+    const int winResult = pageWindow.Run(GetModuleHandleW(nullptr),
+        [&](lume::ui::PageCommand cmd) -> std::wstring {
+            if (cmd == lume::ui::PageCommand::Ready) gotReady = true;
+            return {};
+        }, true);
+    const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - started).count();
+    Expect(winResult == 0 && gotReady && elapsedMs < 2000,
+           "NativePageWindow verification run emits Ready and closes instantaneously");
+}
 }  // namespace
 
 int main() {
@@ -323,6 +418,7 @@ int main() {
     TestNativeMusicProviders();
     TestInProcessMusicHost();
     TestStuckIconExtract();
+    TestNativePageUi();
     std::cout << "lume-v2-tests passed\n";
     return 0;
 }

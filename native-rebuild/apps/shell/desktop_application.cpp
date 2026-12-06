@@ -46,7 +46,7 @@
 #include "platform/windows/clock_runtime.h"
 #include "platform/windows/local_settings_file_store.h"
 #include "platform/windows/music_login_diagnosis.h"
-#include "platform/windows/webview_page_window.h"
+#include "platform/windows/native_page_window.h"
 #include "platform/windows/reminder/local_reminder_runtime.h"
 #include "platform/windows/shell_activation.h"
 #include "platform/windows/music_system_fonts.h"
@@ -1497,7 +1497,7 @@ struct DesktopApplication::State {
     UpdateNotificationSession updateNotifications;
     std::deque<ui::MusicPageCommand> musicCommands;
     LocalReminderRuntime reminders;
-    WebViewPageWindow window;
+    NativePageWindow window;
     std::optional<ManagerPage> navigation;
     ApplicationTray* diagnosticTray=nullptr;
     ULONGLONG lastDiagnosticNotice=0;
