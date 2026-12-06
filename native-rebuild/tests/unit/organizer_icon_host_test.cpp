@@ -278,6 +278,31 @@ void VerifyStuckIconExtract(bool stopRequested) {
     g_iconDelayRelease.store(true);
     Check(Until([&]{return g_iconDelayLeft.load();}),"stuck icon worker leaves the test hook");
 }
+void VerifyBoundedIconWorkers() {
+    g_iconDelayRelease.store(false);
+    g_iconDelayEntered.store(false);
+    g_iconDelayLeft.store(false);
+    SetOrganizerIconExtractDelayForTest(HangOrganizerIconExtract);
+    struct Reset {
+        ~Reset() {
+            g_iconDelayRelease.store(true);
+            SetOrganizerIconExtractDelayForTest(nullptr);
+        }
+    } reset;
+    OrganizerIconExtractor extractor(L"",400);
+    std::atomic_bool cancelled{false};
+    const auto started=GetTickCount64();
+    for(int i=0;i<6;++i){
+        const auto icon=extractor.Read(L"C:\\lume-stuck-icon-test.exe",cancelled);
+        Check(!icon,"a blocked icon read returns nothing");
+    }
+    Check(g_iconDelayEntered.load(),"blocked icon reads reach the one worker");
+    Check(extractor.WorkerThreadsStarted()==1,"stuck icon reads share one worker");
+    Check(GetTickCount64()-started>=1800,"blocked icon reads keep waiting on the one worker");
+    g_iconDelayRelease.store(true);
+    Check(Until([&]{return g_iconDelayLeft.load();}),"bounded icon worker leaves the test hook");
+    Check(extractor.Stop(),"stop joins the idle icon worker");
+}
 
 }
 int main(int argc,char**) {
@@ -352,6 +377,7 @@ int main(int argc,char**) {
     }
     VerifyStuckIconExtract(false);
     VerifyStuckIconExtract(true);
+    VerifyBoundedIconWorkers();
     const auto batch=[&]{
         OrganizerIconCache cache;
         Check(cache.SetPaths({actual},{}),"production cache starts batch");
