@@ -2,6 +2,16 @@
 # Statements keep their original relative order; a library sits in the highest
 # layer any of its sources belong to.
 
+# Third-party C parser. Keep this target off the C++ warning set.
+add_library(lume-md4c STATIC vendor/md4c/md4c.c)
+target_include_directories(lume-md4c PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/vendor/md4c)
+target_compile_features(lume-md4c PRIVATE c_std_11)
+if(MSVC)
+  target_compile_options(lume-md4c PRIVATE /W3 /utf-8)
+else()
+  target_compile_options(lume-md4c PRIVATE -Wall)
+endif()
+
 add_library(lume-core STATIC
   core/diagnostics/diagnostics.cpp
   core/radial/radial_menu.cpp
@@ -21,6 +31,7 @@ add_library(lume-core STATIC
   core/weather/weather_preferences.cpp
   core/almanac/almanac.cpp
   core/notes/notes_store.cpp
+  core/notes/markdown_doc.cpp
   core/widget/widget_preferences.cpp
   core/widget/widget_preferences_store.cpp
   core/performance/performance_metrics.cpp
@@ -57,6 +68,7 @@ add_library(lume-core STATIC
   core/wallpaper/library.cpp
   core/wallpaper/favorites.cpp
   core/ui/home_screen_model.cpp
+  core/ui/zh_convert.cpp
   core/ui/page_bridge.cpp
   core/ui/page_lifecycle_protocol.cpp
   core/ui/webview_lifecycle.cpp
@@ -81,6 +93,7 @@ add_library(lume-core STATIC
 )
 target_include_directories(lume-core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_features(lume-core PUBLIC cxx_std_17)
+target_link_libraries(lume-core PUBLIC lume-md4c)
 lume_enable_native_warnings(lume-core)
 
 add_subdirectory(core/taskbar)
