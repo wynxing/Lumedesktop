@@ -38,8 +38,10 @@ public:
     void Present();
     HWND Handle() const;
 
-private:
+    // The window procedure lives outside the class and must name this type.
     struct State;
+
+private:
     std::shared_ptr<State> state_;
     UINT wakeMessage_ = 0;
     std::function<void()> wakeHandler_;

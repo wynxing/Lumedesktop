@@ -85,17 +85,9 @@ ui::PageCommand WidgetToggleCommand(std::string_view id, bool enable) noexcept {
 
 ui::PageCommand WidgetLockCommand(std::string_view id, bool locked) noexcept {
     using C = ui::PageCommand;
-    if (id == "clock") return locked ? C::ClockLock : C::ClockUnlock;
-    if (id == "calendar") return locked ? C::CalendarLock : C::CalendarUnlock;
-    if (id == "todayTodo") return locked ? C::TodayTodoLock : C::TodayTodoUnlock;
-    if (id == "performance") return locked ? C::PerformanceLock : C::PerformanceUnlock;
-    if (id == "spectrum") return locked ? C::SpectrumLock : C::SpectrumUnlock;
-    if (id == "pomodoro") return locked ? C::PomodoroLock : C::PomodoroUnlock;
-    if (id == "countdown") return locked ? C::CountdownLock : C::CountdownUnlock;
-    if (id == "moments") return locked ? C::MomentsLock : C::MomentsUnlock;
-    if (id == "almanac") return locked ? C::AlmanacLock : C::AlmanacUnlock;
-    if (id == "weather") return locked ? C::WeatherLock : C::WeatherUnlock;
-    if (id == "organizer") return locked ? C::OrganizerLock : C::OrganizerUnlock;
+    // Only the island protocol has lock commands. Other widgets keep a locked
+    // flag in their own state, but PageCommand has no matching enumerator.
+    if (id == "dynamicIsland") return locked ? C::IslandLock : C::IslandUnlock;
     return C::Invalid;
 }
 
@@ -103,7 +95,7 @@ ui::PageCommand WidgetMaterialCommand(std::string_view id, std::string_view mat)
     using C = ui::PageCommand;
     const bool liquid = mat == "liquid-glass";
     const bool frosted = mat == "frosted-glass";
-    if (id == "clock") return liquid ? C::ClockLiquidGlass : (frosted ? C::ClockFrostedGlass : C::ClockMaterialNone);
+    if (id == "clock") return liquid ? C::ClockMaterialLiquid : (frosted ? C::ClockMaterialFrosted : C::ClockMaterialNone);
     if (id == "calendar") return liquid ? C::CalendarLiquidGlass : (frosted ? C::CalendarFrostedGlass : C::CalendarMaterialNone);
     if (id == "todayTodo") return liquid ? C::TodayTodoLiquidGlass : (frosted ? C::TodayTodoFrostedGlass : C::TodayTodoMaterialNone);
     if (id == "performance") return liquid ? C::PerformanceLiquidGlass : (frosted ? C::PerformanceFrostedGlass : C::PerformanceMaterialNone);
