@@ -395,14 +395,20 @@ void TestNativePageUi() {
     Expect(lume::ui::ParseWallpaperPageJson(L"{\"version\":1,\"scope\":\"wallpaper\",\"action\":\"refresh\"}").has_value(),
            "wallpaper command parser healthy");
 
-    lume::platform::windows::NativePageWindow pageWindow;
+    // The music-host test leaves this thread in the MTA. A UI window needs its
+    // own STA, so the verification run happens on a fresh thread.
+    int winResult = 1;
     bool gotReady = false;
     const auto started = std::chrono::steady_clock::now();
-    const int winResult = pageWindow.Run(GetModuleHandleW(nullptr),
-        [&](lume::ui::PageCommand cmd) -> std::wstring {
-            if (cmd == lume::ui::PageCommand::Ready) gotReady = true;
-            return {};
-        }, true);
+    std::thread windowThread([&] {
+        lume::platform::windows::NativePageWindow pageWindow;
+        winResult = pageWindow.Run(GetModuleHandleW(nullptr),
+            [&](lume::ui::PageCommand cmd) -> std::wstring {
+                if (cmd == lume::ui::PageCommand::Ready) gotReady = true;
+                return {};
+            }, true);
+    });
+    windowThread.join();
     const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::steady_clock::now() - started).count();
     Expect(winResult == 0 && gotReady && elapsedMs < 2000,
