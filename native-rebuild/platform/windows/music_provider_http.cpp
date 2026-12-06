@@ -390,6 +390,12 @@ Reply ExecuteProvider(Provider provider, Operation operation, Json& secrets, con
     case Provider::Netease: return RunNetease(operation, secrets, cancelled, SendHttp);
     case Provider::QQ: return RunQQ(operation, secrets, cancelled, SendHttp);
     case Provider::Kugou: return RunKugou(operation, secrets, cancelled, SendHttp);
+    case Provider::Qishui: {
+        Reply reply;
+        reply.status = "error";
+        reply.error = "unsupported";
+        return reply;
+    }
     default: break;
     }
     Invalid();
