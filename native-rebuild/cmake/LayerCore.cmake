@@ -70,6 +70,7 @@ add_library(lume-core STATIC
   core/music/music_cache.cpp
   core/music/music_provider.cpp
   core/music/melody_analysis.cpp
+  core/music/visualizer_engine.cpp
   core/music/music_lyrics.cpp
   core/music/music_online_lyrics.cpp
   core/music/music_background.cpp
