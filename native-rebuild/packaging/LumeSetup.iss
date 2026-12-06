@@ -111,6 +111,10 @@ Source: "{#SourceDir}\LumeGlass.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\LumeGlass.NOTICE"; DestDir: "{app}"; Flags: ignoreversion
 #endif
 Source: "{#SourceDir}\LumeMusicHost.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourceDir}\music-runtime.json"; DestDir: "{app}"; Flags: ignoreversion
+#if DirExists(SourceDir + "\music-runtime")
+Source: "{#SourceDir}\music-runtime\*"; DestDir: "{app}\music-runtime"; Flags: ignoreversion recursesubdirs createallsubdirs
+#endif
 Source: "{#SourceDir}\LumeIconHost.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\LumeMinimizeHost32.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\LumeMinimizeHost64.exe"; DestDir: "{app}"; Flags: ignoreversion

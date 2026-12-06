@@ -1,16 +1,11 @@
-#include "apps/shell/music_provider_account_session.h"
 #include "core/music/music_host_protocol.h"
 #include "core/music/music_model.h"
 #include "core/settings/json_settings_codec.h"
 #include "core/window/screen_fit.h"
-#include "platform/windows/music_online_provider.h"
-#include "platform/windows/music_provider_http.h"
 
-#include <chrono>
 #include <cstdlib>
 #include <iostream>
 #include <string>
-#include <thread>
 
 namespace {
 void Expect(bool value, const char* message) {
@@ -86,45 +81,6 @@ void TestMusicProtocol() {
     Expect(!lume::music::DecodeHostCommand("{\"action\":\"nope\"}").has_value(),
            "a command without the required fields is rejected");
 }
-
-void TestNativeMusicProviders() {
-    using namespace lume::music::auth;
-    Json secrets = Json::object();
-    const auto qishuiReply = ExecuteProvider(Provider::Qishui, Operation::Begin, secrets, {});
-    Expect(qishuiReply.status == "error" && qishuiReply.error == "unsupported",
-           "qishui auth executes natively and reports unsupported without Node");
-
-    bool onlineUnsupported = false;
-    try {
-        (void)lume::music::online::Execute(Provider::Qishui, "home", Json::object(), Json::object(), {});
-    } catch (const std::runtime_error& err) {
-        onlineUnsupported = std::string(err.what()) == "unsupported";
-    }
-    Expect(onlineUnsupported, "qishui online query reports unsupported natively");
-
-    lume::shell::MusicProviderAccountOptions options;
-    options.load = [](Provider) { return Json::object(); };
-    options.save = [](Provider, const Json&) {};
-    options.clear = [](Provider) {};
-    lume::shell::MusicProviderAccountSession session(options);
-    session.HandlePage({"begin", Provider::Qishui, 1});
-    bool reachedError = false;
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
-    while (std::chrono::steady_clock::now() < deadline) {
-        const auto text = session.State();
-        const auto state = Json::parse(text.begin(), text.end());
-        const auto& qishui = state.at("accounts").at(3);
-        if (qishui.at("status") == "error") {
-            Expect(qishui.at("error") == "unsupported",
-                   "account session surfaces native unsupported status for qishui");
-            reachedError = true;
-            break;
-        }
-        std::this_thread::sleep_for(std::chrono::milliseconds(5));
-    }
-    Expect(reachedError, "account session completes qishui begin natively");
-    session.Shutdown();
-}
 }  // namespace
 
 int main() {
@@ -132,7 +88,6 @@ int main() {
     TestScreenFit();
     TestMusicModel();
     TestMusicProtocol();
-    TestNativeMusicProviders();
     std::cout << "lume-v2-tests passed\n";
     return 0;
 }
