@@ -55,14 +55,16 @@ std::int64_t NowMs() {
         std::chrono::system_clock::now().time_since_epoch()).count();
 }
 
-std::string Text(const Json& j, const char* key, std::size_t max = 16384) {
+std::string Text(const Json& j, const char* key, std::size_t max = 16384, bool allowNewlines = false) {
     if (!j.is_object()) return {};
     const auto it = j.find(key);
     if (it == j.end() || it->is_null()) return {};
     if (!it->is_string()) return {};
     const auto s = it->get<std::string>();
     if (s.size() > max || std::any_of(s.begin(), s.end(),
-        [](unsigned char c) { return c < 32 || c == 127; })) return {};
+        [allowNewlines](unsigned char c) {
+            return (c < 32 && !(allowNewlines && (c == '\n' || c == '\r'))) || c == 127;
+        })) return {};
     return s;
 }
 
@@ -246,7 +248,7 @@ JsonReply SendJsonRequest(const HttpRequest& req, const Cancelled& cancelled, co
 
 std::map<std::string, std::string> GuardHeaders(const Json& credential, std::string_view path) {
     const auto ticket = Text(credential, "ticket");
-    const auto guardKey = Text(credential, "guardKey");
+    const auto guardKey = Text(credential, "guardKey", 16384, true);
     const auto guardCert = Text(credential, "guardCert");
     const auto guardTsSign = Text(credential, "guardTsSign");
     if (ticket.empty() || guardKey.empty() || guardCert.empty() || guardTsSign.empty())
@@ -292,7 +294,7 @@ void ReadServerGuardData(const HttpResponse& response, Json& credential) {
     if (tooDeep || !parsed.is_object()) throw Failure{"invalid-response"};
     const auto ticket = Text(parsed, "ticket");
     const auto tsSign = Text(parsed, "ts_sign");
-    const auto cert = Text(parsed, "client_cert");
+    const auto cert = Text(parsed, "client_cert", 16384, true);
     if (ticket.empty() || tsSign.empty() || cert.empty()) throw Failure{"invalid-response"};
     credential["ticket"] = ticket;
     credential["guardTsSign"] = tsSign;
@@ -489,7 +491,7 @@ void KeepDevice(Json& secrets, const Json& next) {
 bool HasQishuiAuth(const Json& secrets) {
     return secrets.is_object() &&
         !Text(secrets, "ticket").empty() &&
-        !Text(secrets, "guardKey").empty() &&
+        !Text(secrets, "guardKey", 16384, true).empty() &&
         !Text(secrets, "guardCert").empty() &&
         !Text(secrets, "guardTsSign").empty() &&
         ValidDeviceId(Text(secrets, "deviceId", 32));

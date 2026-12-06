@@ -109,12 +109,13 @@ void CredentialErrorContract() {
 void QishuiUsesNativeExecutor() {
     auto options = Fixtures();
     options.verification = false;
-    options.execute = [](Provider provider, Operation op, Json& secrets, const Cancelled&) {
-        if (provider == Provider::Qishui && op == Operation::Begin) {
+    std::atomic<int> polls{0};
+    options.execute = [&](Provider provider, Operation op, Json& secrets, const Cancelled&) {
+        if (provider == Provider::Qishui && (op == Operation::Begin || (op == Operation::Poll && ++polls == 1))) {
             secrets["deviceId"] = "1234567890123456789";
             Reply reply;
             reply.status = "authorizing";
-            reply.phase = "waiting";
+            reply.phase = op == Operation::Begin ? "waiting" : "scanned";
             reply.qrImage = "data:image/png;base64,ZmFrZS1xcg==";
             return reply;
         }
@@ -122,10 +123,14 @@ void QishuiUsesNativeExecutor() {
     };
     MusicProviderAccountSession session(options);
     session.HandlePage({"begin", Provider::Qishui, 1});
-    Require(Await([&] { return State(session)["accounts"][3]["status"] == "authorizing"; }),
-        "Qishui begin enters authorizing state via native executor");
-    Require(State(session)["accounts"][3]["qrImage"] == "data:image/png;base64,ZmFrZS1xcg==",
-        "Qishui surfaces QR image natively");
+    Json qishui;
+    Require(Await([&] {
+        qishui = State(session)["accounts"][3];
+        return qishui["status"] == "authorizing" &&
+            qishui["qrImage"] == "data:image/png;base64,ZmFrZS1xcg==";
+    }), "Qishui surfaces QR image natively");
+    Require(Await([&] { return State(session)["accounts"][3]["status"] == "signed-in"; }),
+        "Qishui poll confirms signed-in without external runtime");
     session.Shutdown();
 }
 void ShutdownLogout() {

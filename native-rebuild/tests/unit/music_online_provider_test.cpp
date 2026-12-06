@@ -1736,14 +1736,14 @@ void QishuiProvider() {
             return {{"err_no", 0}, {"client_token", "gtok-" + std::to_string(guestTokenCount)}};
         }
         if (r.url.find("/feed/mode/") != r.url.npos) {
-            return {{"err_no", 0}, {"data", {{"feed_mode_block", Json::array({{
-                {"title", "Mood"},
-                {"feed_mode", Json::array({{{"entity", {{"feed_mode", {
-                    {"scene_mode", {{"scene_mode_id", "55"}}},
-                    {"text", "Chill"},
-                    {"url_info", "https://p3.douyinpic.com/scene.jpg"}
-                }}}}}}})}
-            }})}}}};
+            const Json feedMode = {
+                {"scene_mode", {{"scene_mode_id", "55"}}},
+                {"text", "Chill"},
+                {"url_info", "https://p3.douyinpic.com/scene.jpg"}
+            };
+            const Json item = {{"entity", {{"feed_mode", feedMode}}}};
+            const Json block = {{"title", "Mood"}, {"feed_mode", Json::array({item})}};
+            return {{"err_no", 0}, {"data", {{"feed_mode_block", Json::array({block})}}}};
         }
         if (r.url.find("/me/playlist/") != r.url.npos) {
             return {{"err_no", 0}, {"data", {{"has_more", false}, {"playlists", Json::array({
@@ -1832,6 +1832,27 @@ void QishuiProvider() {
     const auto parsedLyrics = ParseOnlineLyrics(Provider::Qishui, lyricsRaw, 123.0);
     Expect(parsedLyrics.error.empty() && parsedLyrics.lines.size() == 1 && parsedLyrics.lines[0].translation == "你好",
            "Qishui lyrics parse KRC and translation natively");
+
+    Fixture guest(Provider::Qishui);
+    guest.credentials = Json::object();
+    int gTokens = 0;
+    int gSearchTries = 0;
+    guest.answer = [&](const HttpRequest& r) -> Json {
+        if (r.url.find("/client/token/get/") != r.url.npos) {
+            ++gTokens;
+            return {{"err_no", 0}, {"client_token", "guest-" + std::to_string(gTokens)}};
+        }
+        Expect(r.headers.at("access-token") == "guest-" + std::to_string(gTokens), "guest carries client_token");
+        if (++gSearchTries == 1) return {{"err_no", 28001008}, {"data", {{"error_code", 28001008}}}};
+        return {{"err_no", 0}, {"data", {{"result_groups", Json::array({
+            {{"id", "tracks"}, {"has_more", false}, {"next_cursor", 1},
+             {"data", Json::array({{{"entity", {{"track", QishuiTrackJson("1006")}}}}})}}
+        })}}}};
+    };
+    const auto gSearch = guest.Run("search", {{"query", "guest"}});
+    Expect(gTokens == 2 && gSearchTries == 2 && gSearch["tracks"].size() == 1 &&
+           gSearch["tracks"][0]["id"] == "qishui:1006",
+           "Qishui guest mode acquires client_token and retries once on 28001008");
 }
 }  // namespace
 int main(int argc, char** argv) {
