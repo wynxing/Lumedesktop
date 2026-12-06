@@ -1060,6 +1060,7 @@ lume_enable_native_warnings(lume-music-font-assets-test)
 add_test(NAME lume-music-font-assets-test COMMAND lume-music-font-assets-test)
 set_tests_properties(lume-music-font-assets-test PROPERTIES TIMEOUT 60)
 
+if(LUME_BUILD_WEBVIEW_MANAGER_TESTS)
 add_executable(lume-music-webview-resources-test music_webview_resources_test.cpp)
 target_compile_definitions(lume-music-webview-resources-test PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
 target_link_libraries(lume-music-webview-resources-test PRIVATE lume-desktop-application)
@@ -1071,6 +1072,7 @@ lume_enable_native_warnings(lume-music-webview-resources-test)
 add_dependencies(lume-music-webview-resources-test lume-ui-assets)
 add_test(NAME lume-music-webview-resources-test COMMAND lume-music-webview-resources-test)
 set_tests_properties(lume-music-webview-resources-test PROPERTIES TIMEOUT 20 RUN_SERIAL TRUE)
+endif()
 
 add_executable(lume-music-background-session-test music_background_session_test.cpp)
 target_compile_definitions(lume-music-background-session-test PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
@@ -1147,7 +1149,9 @@ target_link_libraries(lume-webview-lifecycle-test PRIVATE lume-core)
 lume_enable_native_warnings(lume-webview-lifecycle-test)
 add_test(NAME lume-webview-lifecycle-test COMMAND lume-webview-lifecycle-test)
 
+if(LUME_BUILD_WEBVIEW_MANAGER_TESTS)
 add_executable(lume-webview-page-window-test webview_page_window_test.cpp)
+endif()
 add_executable(lume-ui-integrity-test ui_integrity_test.cpp)
 target_compile_definitions(lume-ui-integrity-test PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
 target_link_libraries(lume-ui-integrity-test PRIVATE lume-ui-integrity)
@@ -1155,6 +1159,7 @@ set_target_properties(lume-ui-integrity-test PROPERTIES RUNTIME_OUTPUT_DIRECTORY
 lume_enable_native_warnings(lume-ui-integrity-test)
 add_test(NAME lume-ui-integrity-test COMMAND lume-ui-integrity-test)
 set_tests_properties(lume-ui-integrity-test PROPERTIES TIMEOUT 20)
+if(LUME_BUILD_WEBVIEW_MANAGER_TESTS)
 add_executable(lume-webview-application-commands-test webview_application_commands_test.cpp)
 target_compile_definitions(lume-webview-application-commands-test PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
 target_link_libraries(lume-webview-application-commands-test PRIVATE lume-page-window)
@@ -1201,6 +1206,7 @@ add_test(NAME lume-webview-wallpaper-interaction-test COMMAND lume-webview-wallp
 set_tests_properties(lume-webview-wallpaper-interaction-test PROPERTIES
   TIMEOUT 80 RUN_SERIAL TRUE WORKING_DIRECTORY "${CMAKE_BINARY_DIR}"
   LABELS "webview2;interactive;ole")
+endif()
 
 add_executable(lume-native-clock-window-test native_clock_window_test.cpp)
 target_compile_definitions(lume-native-clock-window-test PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00 WINVER=0x0A00)

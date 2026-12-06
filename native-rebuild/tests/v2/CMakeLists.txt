@@ -7,7 +7,8 @@ target_link_libraries(lume-v2-tests PRIVATE
   lume-music-online
   lume-page-window
   lume-account-session
-  lume-application-settings-session)
+  lume-application-settings-session
+)
 if(MSVC)
   # Wide Chinese literals in v2_core_tests.cpp are UTF-8. Without this, the
   # system code page swallows the closing quote and MSVC reports C3688.

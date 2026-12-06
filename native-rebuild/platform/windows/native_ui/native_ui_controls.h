@@ -1,4 +1,6 @@
 #pragma once
+#include "platform/windows/native_ui/qr_encode.h"
+
 #include <windows.h>
 #include <d2d1_1.h>
 #include <d3d11.h>
@@ -8,12 +10,18 @@
 #include <wincodec.h>
 #include <wrl/client.h>
 
+#include <condition_variable>
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <list>
+#include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace lume::platform::windows::native_ui {
@@ -113,6 +121,9 @@ public:
     NativeSurface(const NativeSurface&) = delete;
     NativeSurface& operator=(const NativeSurface&) = delete;
 
+    void SetNotifyTarget(HWND hwnd, UINT message) noexcept;
+    bool DrainCompletedDownloads();
+
     bool InitializeFactories();
     bool EnsureTarget(HWND hwnd, unsigned widthPx, unsigned heightPx, float dpi);
     void Resize(unsigned widthPx, unsigned heightPx, float dpi);
@@ -141,14 +152,21 @@ public:
         DWRITE_TEXT_ALIGNMENT align = DWRITE_TEXT_ALIGNMENT_LEADING);
     void DrawTextWrapped(std::wstring_view text, const UiRect& rect, float sizeDip,
         const D2D1_COLOR_F& color, bool semibold = false);
+    void DrawQrCode(std::string_view utf8Text, const UiRect& rect);
     void DrawControl(const UiControl& ctrl, const ThemePalette& palette,
         const UiInteractionState& interaction, std::wstring_view inputBuffer = {});
 
 private:
     bool CreateDCompChain(HWND hwnd, unsigned widthPx, unsigned heightPx, float dpi);
     bool CreateFallbackHwndTarget(HWND hwnd, unsigned widthPx, unsigned heightPx, float dpi);
+    void EnqueueRemoteImage(const std::wstring& url);
+    void ImageWorkerLoop();
     Microsoft::WRL::ComPtr<ID2D1Bitmap> DecodeBitmapFromFile(const std::wstring& path);
+    Microsoft::WRL::ComPtr<ID2D1Bitmap> DecodeBitmapFromBytes(const std::uint8_t* data, std::size_t size);
     Microsoft::WRL::ComPtr<ID2D1Bitmap> DecodeBitmapFromDataUri(std::wstring_view dataUri);
+
+    HWND notifyHwnd_ = nullptr;
+    UINT notifyMsg_ = 0;
 
     bool usingDComp_ = false;
     unsigned targetW_ = 0;
@@ -179,6 +197,20 @@ private:
     };
     std::list<std::wstring> bitmapLru_;
     std::unordered_map<std::wstring, BitmapEntry> bitmaps_;
+    std::unordered_set<std::wstring> failedImages_;
+    std::unordered_map<std::string, QrMatrix> qrCache_;
+
+    struct DownloadedImage {
+        std::wstring key;
+        std::vector<std::uint8_t> bytes;
+    };
+    std::mutex netMutex_;
+    std::condition_variable netCv_;
+    std::deque<std::wstring> pendingUrls_;
+    std::unordered_set<std::wstring> queuedUrls_;
+    std::vector<DownloadedImage> completedImages_;
+    std::thread netWorker_;
+    bool stopNetWorker_ = false;
 };
 
 }  // namespace lume::platform::windows::native_ui

@@ -10,6 +10,7 @@
 #include "platform/windows/widget_ui/desktop_level.h"
 
 #include <dwmapi.h>
+#include <imm.h>
 #include <shellapi.h>
 #include <shellscalingapi.h>
 #include <windowsx.h>
@@ -26,6 +27,7 @@ namespace {
 
 constexpr const wchar_t* kClassName = lume::window_ids::ManagerClass;
 constexpr UINT kPageCommandMessage = WM_APP + 1;
+constexpr UINT kImageReadyMessage = WM_APP + 2;
 constexpr UINT kRenderTickTimer = 1;
 constexpr DWORD kDwmUseImmersiveDarkMode = 20;
 constexpr DWORD kDwmWindowCornerPreference = 33;
@@ -85,8 +87,7 @@ ui::PageCommand WidgetToggleCommand(std::string_view id, bool enable) noexcept {
 
 ui::PageCommand WidgetLockCommand(std::string_view id, bool locked) noexcept {
     using C = ui::PageCommand;
-    // Only the island protocol has lock commands. Other widgets keep a locked
-    // flag in their own state, but PageCommand has no matching enumerator.
+    // Only the island protocol exposes Lock/Unlock enumerators on PageCommand.
     if (id == "dynamicIsland") return locked ? C::IslandLock : C::IslandUnlock;
     return C::Invalid;
 }
@@ -105,6 +106,9 @@ ui::PageCommand WidgetMaterialCommand(std::string_view id, std::string_view mat)
     if (id == "almanac") return liquid ? C::AlmanacLiquidGlass : (frosted ? C::AlmanacFrostedGlass : C::AlmanacMaterialNone);
     if (id == "weather") return liquid ? C::WeatherLiquidGlass : (frosted ? C::WeatherFrostedGlass : C::WeatherMaterialNone);
     if (id == "organizer") return liquid ? C::OrganizerLiquidGlass : (frosted ? C::OrganizerFrostedGlass : C::OrganizerMaterialNone);
+    if (id == "dock") return liquid ? C::DockLiquidGlass : (frosted ? C::DockFrostedGlass : C::DockNoMaterial);
+    if (id == "dynamicIsland") return liquid ? C::IslandMaterialLiquid : (frosted ? C::IslandMaterialFrosted : C::IslandMaterialNone);
+    if (id == "radial") return liquid ? C::RadialLiquidGlass : (frosted ? C::RadialFrostedGlass : C::RadialMaterialNone);
     return C::Invalid;
 }
 
@@ -194,9 +198,15 @@ struct NativePageWindow::State final : std::enable_shared_from_this<State> {
         std::wstring key;
         native_ui::UiRect rect{};
     };
+    struct QrItem {
+        std::string utf8Text;
+        native_ui::UiRect rect{};
+    };
     std::vector<DecorRect> decors;
     std::vector<TextItem> labels;
     std::vector<ImageItem> images;
+    std::vector<QrItem> qrCodes;
+    std::wstring imeComposition;
 
     float EffectiveDpi() const noexcept {
         if (verificationRasterDpi) return static_cast<float>(verificationRasterDpi);
@@ -289,7 +299,10 @@ struct NativePageWindow::State final : std::enable_shared_from_this<State> {
     }
 
     void DispatchPageCommand(ui::PageCommand cmd) {
-        if (!closing && handler && cmd != ui::PageCommand::Invalid) handler(cmd);
+        if (!closing && handler && cmd != ui::PageCommand::Invalid) {
+            const auto reply = handler(cmd);
+            if (!reply.empty()) Post(reply);
+        }
     }
 
     void DispatchAppCommand(std::wstring_view json) {
@@ -319,14 +332,20 @@ struct NativePageWindow::State final : std::enable_shared_from_this<State> {
         if (verification) std::cout << "native-startup ready elapsedMs=" << elapsed << '\n';
         ApplyDwmBackdrop();
         ready = true;
-        if (!verification && hwnd) {
+        if (verification) {
+            // Render one offscreen composition frame so verification tests cover D3D/D2D/DComp setup.
+            Paint();
+        } else if (hwnd) {
             ShowWindow(hwnd, SW_SHOWNORMAL);
             UpdateWindow(hwnd);
             desktop_level::ManagerSelected();
             UpdateVisibility(IsIconic(hwnd) != FALSE);
         }
         DispatchPageCommand(ui::PageCommand::Ready);
-        if (verification && hwnd && verificationReadyScript.empty()) {
+        if (verification && hwnd) {
+            if (!verificationReadyScript.empty()) {
+                diag::Log("native-startup", "verification ready script ignored in native window");
+            }
             PostMessageW(hwnd, WM_CLOSE, 0, 0);
         }
     }
@@ -381,6 +400,7 @@ struct NativePageWindow::State final : std::enable_shared_from_this<State> {
         decors.clear();
         labels.clear();
         images.clear();
+        qrCodes.clear();
 
         RECT rc{};
         if (hwnd) GetClientRect(hwnd, &rc);
@@ -395,7 +415,8 @@ struct NativePageWindow::State final : std::enable_shared_from_this<State> {
         // Top navigation bar (52 DIP)
         constexpr float kTopH = 52.f;
         decors.push_back({{0.f, 0.f, w, kTopH}, pal.surface, pal.border, 0.f, 1.f});
-        labels.push_back({L"Lume", {20.f, 14.f, 70.f, 24.f}, 17.f, pal.textPrimary, true});
+        const bool compactNav = w < 860.f;
+        labels.push_back({L"Lume", {18.f, 14.f, compactNav ? 54.f : 70.f, 24.f}, 17.f, pal.textPrimary, true});
 
         struct NavDef { NavPage page; std::wstring_view zh; std::wstring_view en; };
         const NavDef navs[] = {
@@ -405,12 +426,14 @@ struct NativePageWindow::State final : std::enable_shared_from_this<State> {
             {NavPage::Music, L"音乐", L"Music"},
             {NavPage::Settings, L"设置", L"Settings"},
         };
-        float nx = 104.f;
+        float nx = compactNav ? 78.f : 104.f;
+        const float tabW = compactNav ? 66.f : 88.f;
+        const float tabStep = compactNav ? 70.f : 94.f;
         for (const auto& n : navs) {
             UiControl tab;
             tab.id = "nav." + std::to_string(static_cast<int>(n.page));
             tab.kind = ControlKind::NavTab;
-            tab.bounds = {nx, 9.f, 88.f, 34.f};
+            tab.bounds = {nx, 9.f, tabW, 34.f};
             tab.label = std::wstring(model.Tr(n.zh, n.en));
             tab.active = (model.activePage == n.page);
             const NavPage target = n.page;
@@ -421,7 +444,7 @@ struct NativePageWindow::State final : std::enable_shared_from_this<State> {
                 MarkDirtyAndRedraw();
             };
             controls.push_back(std::move(tab));
-            nx += 94.f;
+            nx += tabStep;
         }
 
         // Caption controls: theme toggle, fullscreen, minimize, close
@@ -547,8 +570,9 @@ struct NativePageWindow::State final : std::enable_shared_from_this<State> {
         const float cw = body.w - pad * 2.f;
         float topY = body.y + 14.f;
 
-        // Top toolbar (non-scrolling header inside body)
-        decors.push_back({{body.x, body.y, body.w, 88.f}, pal.surface, pal.border, 0.f, 1.f});
+        const bool narrow = body.w < 860.f;
+        const float headerH = narrow ? 124.f : 88.f;
+        decors.push_back({{body.x, body.y, body.w, headerH}, pal.surface, pal.border, 0.f, 1.f});
         struct Filt { WallpaperFilter f; std::wstring_view zh; std::wstring_view en; };
         const Filt filts[] = {
             {WallpaperFilter::All, L"全部", L"All"},
@@ -568,26 +592,30 @@ struct NativePageWindow::State final : std::enable_shared_from_this<State> {
             fx += 82.f;
         }
 
-        UiControl searchInput{"wallpaper.search", ControlKind::TextInput, {fx + 6.f, topY, std::max(140.f, cw - fx - 180.f), 30.f},
+        const float searchY = narrow ? (topY + 38.f) : topY;
+        const float searchX = narrow ? pad : (fx + 6.f);
+        const float searchW = narrow ? std::max(140.f, cw - 174.f) : std::max(140.f, cw - fx - 180.f);
+        UiControl searchInput{"wallpaper.search", ControlKind::TextInput, {searchX, searchY, searchW, 30.f},
             std::wstring(model.Tr(L"搜索壁纸标题...", L"Search wallpapers..."))};
         searchInput.onClick = [this] { MarkDirtyAndRedraw(); };
         controls.push_back(std::move(searchInput));
 
-        UiControl importBtn{"wp.import", ControlKind::Button, {body.w - pad - 166.f, topY, 78.f, 30.f},
+        UiControl importBtn{"wp.import", ControlKind::Button, {body.w - pad - 166.f, searchY, 78.f, 30.f},
             std::wstring(model.Tr(L"导入", L"Import"))};
         importBtn.onClick = [this] { DispatchWallpaperCommand(model.BuildWallpaperCommand(ui::WallpaperAction::Import)); };
         controls.push_back(std::move(importBtn));
 
-        UiControl refreshBtn{"wp.refresh", ControlKind::Button, {body.w - pad - 80.f, topY, 80.f, 30.f},
+        UiControl refreshBtn{"wp.refresh", ControlKind::Button, {body.w - pad - 80.f, searchY, 80.f, 30.f},
             std::wstring(model.Tr(L"刷新", L"Refresh"))};
         refreshBtn.onClick = [this] { DispatchWallpaperCommand(model.BuildWallpaperCommand(ui::WallpaperAction::Refresh)); };
         controls.push_back(std::move(refreshBtn));
 
-        // Display selector + stop/pause row
-        const float row2Y = topY + 40.f;
+        // Display selector + status + stop row
+        const float row2Y = narrow ? (topY + 76.f) : (topY + 40.f);
         if (!model.wallpaper.displays.empty()) {
             float dx = pad;
             for (const auto& d : model.wallpaper.displays) {
+                if (dx + 124.f > body.w - pad - 210.f) break;
                 UiControl dBtn{"wp.disp." + d.idText, ControlKind::Segmented, {dx, row2Y, 124.f, 26.f},
                     d.name.empty() ? NativePageModel::Utf8ToWide(d.idText) : d.name};
                 dBtn.active = (model.wallpaper.selectedDisplayId == d.id);
@@ -596,9 +624,16 @@ struct NativePageWindow::State final : std::enable_shared_from_this<State> {
                 controls.push_back(std::move(dBtn));
                 dx += 130.f;
             }
-        } else {
-            labels.push_back({std::wstring(model.Tr(L"拖放视频或图片文件至此即可导入", L"Drop video or image files to import")),
-                {pad, row2Y + 3.f, 340.f, 22.f}, 12.f, pal.textSecondary});
+        }
+        std::wstring statusText;
+        if (!model.wallpaper.error.empty()) statusText = model.wallpaper.error;
+        else if (model.wallpaper.download.active) {
+            statusText = std::wstring(model.Tr(L"下载中 ", L"Downloading ")) +
+                std::to_wstring(model.wallpaper.download.progress) + L"%";
+        }
+        if (!statusText.empty()) {
+            labels.push_back({statusText, {body.w - pad - 290.f, row2Y + 3.f, 184.f, 22.f},
+                12.f, model.wallpaper.error.empty() ? pal.accent : pal.danger, false, false, DWRITE_TEXT_ALIGNMENT_TRAILING});
         }
         UiControl stopAll{"wp.stopAll", ControlKind::Button, {body.w - pad - 96.f, row2Y, 96.f, 26.f},
             std::wstring(model.Tr(L"停止全部", L"Stop All"))};
@@ -606,7 +641,7 @@ struct NativePageWindow::State final : std::enable_shared_from_this<State> {
         controls.push_back(std::move(stopAll));
 
         // Virtual scrolling grid below header
-        const float gridTop = body.y + 98.f;
+        const float gridTop = body.y + headerH + 10.f;
         const float viewH = std::max(80.f, (body.y + body.h) - gridTop);
         const auto items = model.MergedWallpapers();
         const std::size_t cols = cw >= 860.f ? 4 : (cw >= 580.f ? 3 : 2);
@@ -835,12 +870,21 @@ struct NativePageWindow::State final : std::enable_shared_from_this<State> {
         const float viewH = std::max(80.f, (body.y + body.h) - listTop);
         float y = listTop - scrollY;
 
-        if (acc && (acc->status == "authorizing" || acc->status == "loading") && !acc->qrImage.empty()) {
+        if (acc && (acc->status == "authorizing" || acc->status == "loading") &&
+            (!acc->qrImage.empty() || !acc->qrText.empty())) {
             decors.push_back({{pad, y, cw, 160.f}, pal.surfaceElevated, pal.accent, 10.f, 1.5f});
-            images.push_back({acc->qrImage, {pad + 14.f, y + 14.f, 132.f, 132.f}});
+            const UiRect qrRect{pad + 14.f, y + 14.f, 132.f, 132.f};
+            if (!acc->qrImage.empty()) images.push_back({acc->qrImage, qrRect});
+            else qrCodes.push_back({NativePageModel::WideToUtf8(acc->qrText), qrRect});
+
             labels.push_back({std::wstring(model.Tr(L"请使用对应音乐 App 扫描二维码登录", L"Scan QR code with provider app")),
-                {pad + 162.f, y + 40.f, cw - 280.f, 26.f}, 15.f, pal.textPrimary, true});
-            UiControl cancelQr{"mus.qr.cancel", ControlKind::Button, {pad + 162.f, y + 82.f, 96.f, 30.f},
+                {pad + 162.f, y + 32.f, cw - 200.f, 26.f}, 15.f, pal.textPrimary, true});
+            const std::wstring phaseText = acc->phase == "scanned"
+                ? std::wstring(model.Tr(L"已扫码，请在手机端确认", L"Scanned, confirm on your phone"))
+                : (acc->error.empty() ? ProviderDisplayName(model, model.music.activeProvider) : acc->error);
+            labels.push_back({phaseText, {pad + 162.f, y + 60.f, cw - 200.f, 20.f}, 12.5f,
+                acc->error.empty() ? pal.textSecondary : pal.danger});
+            UiControl cancelQr{"mus.qr.cancel", ControlKind::Button, {pad + 162.f, y + 92.f, 96.f, 30.f},
                 std::wstring(model.Tr(L"取消登录", L"Cancel"))};
             cancelQr.onClick = [this] {
                 DispatchAppCommand(model.BuildMusicProviderAccountCommand(
@@ -848,6 +892,11 @@ struct NativePageWindow::State final : std::enable_shared_from_this<State> {
             };
             controls.push_back(std::move(cancelQr));
             y += 174.f;
+        }
+        if (!model.music.onlineError.empty() || !model.music.error.empty()) {
+            const std::wstring& err = !model.music.onlineError.empty() ? model.music.onlineError : model.music.error;
+            labels.push_back({err, {pad, y, cw, 22.f}, 12.5f, pal.danger});
+            y += 26.f;
         }
 
         if (model.musicTab == MusicSubTab::Lyrics) {
@@ -1173,15 +1222,21 @@ struct NativePageWindow::State final : std::enable_shared_from_this<State> {
                     1.f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
             }
         }
+        for (const auto& qr : qrCodes) {
+            surface.DrawQrCode(qr.utf8Text, qr.rect);
+        }
         for (const auto& lb : labels) {
             if (lb.wrapped) surface.DrawTextWrapped(lb.text, lb.rect, lb.size, lb.color, lb.semibold);
             else surface.DrawTextLine(lb.text, lb.rect, lb.size, lb.color, lb.semibold, lb.align);
         }
         for (const auto& ctrl : controls) {
-            std::wstring_view inputBuf;
+            std::wstring inputBuf;
             if (ctrl.id == "wallpaper.search") inputBuf = model.wallpaperSearch;
             else if (ctrl.id == "music.search") inputBuf = model.musicSearch;
             else if (ctrl.id == "account.name") inputBuf = model.accountNameDraft;
+            if (interaction.focusedInputId == ctrl.id && !imeComposition.empty()) {
+                inputBuf += imeComposition;
+            }
             surface.DrawControl(ctrl, pal, interaction, inputBuf);
         }
         if (!surface.EndDraw()) {
@@ -1206,6 +1261,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
     switch (message) {
     case WM_CREATE:
         DragAcceptFiles(hwnd, TRUE);
+        state->surface.SetNotifyTarget(hwnd, kImageReadyMessage);
         return 0;
     case WM_NCCALCSIZE:
         if (wparam == TRUE && !state->fullscreen && IsZoomed(hwnd)) {
@@ -1259,6 +1315,9 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
         SetWindowPos(hwnd, nullptr, suggested->left, suggested->top,
             suggested->right - suggested->left, suggested->bottom - suggested->top,
             SWP_NOZORDER | SWP_NOACTIVATE);
+        RECT rc{};
+        GetClientRect(hwnd, &rc);
+        state->RememberScaleReference(rc.right - rc.left, rc.bottom - rc.top, HIWORD(wparam));
         state->MarkDirtyAndRedraw();
         return 0;
     }
@@ -1301,8 +1360,37 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
         }
         return 0;
     }
+    case WM_IME_STARTCOMPOSITION:
+        state->imeComposition.clear();
+        break;
+    case WM_IME_COMPOSITION: {
+        if (lparam & GCS_COMPSTR) {
+            HIMC himc = ImmGetContext(hwnd);
+            if (himc) {
+                const LONG bytes = ImmGetCompositionStringW(himc, GCS_COMPSTR, nullptr, 0);
+                if (bytes > 0) {
+                    std::wstring comp(static_cast<std::size_t>(bytes) / sizeof(wchar_t), L'\0');
+                    ImmGetCompositionStringW(himc, GCS_COMPSTR, comp.data(), static_cast<DWORD>(bytes));
+                    state->imeComposition = std::move(comp);
+                } else {
+                    state->imeComposition.clear();
+                }
+                ImmReleaseContext(hwnd, himc);
+                state->MarkDirtyAndRedraw();
+            }
+        }
+        break;
+    }
+    case WM_IME_ENDCOMPOSITION:
+        state->imeComposition.clear();
+        state->MarkDirtyAndRedraw();
+        break;
     case WM_CHAR:
+        state->imeComposition.clear();
         state->HandleChar(static_cast<wchar_t>(wparam));
+        return 0;
+    case kImageReadyMessage:
+        if (state->surface.DrainCompletedDownloads()) state->MarkDirtyAndRedraw();
         return 0;
     case WM_DROPFILES: {
         HDROP drop = reinterpret_cast<HDROP>(wparam);

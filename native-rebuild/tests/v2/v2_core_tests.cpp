@@ -13,6 +13,7 @@
 #include "platform/windows/native_page_window.h"
 #include "platform/windows/native_ui/native_page_model.h"
 #include "platform/windows/native_ui/native_ui_controls.h"
+#include "platform/windows/native_ui/qr_encode.h"
 #include "core/music/music_online_lyrics.h"
 
 #include "platform/windows/music_host_client.h"
@@ -395,6 +396,14 @@ void TestNativePageUi() {
     Expect(lume::ui::ParseWallpaperPageJson(L"{\"version\":1,\"scope\":\"wallpaper\",\"action\":\"refresh\"}").has_value(),
            "wallpaper command parser healthy");
 
+    const auto qrNetease = EncodeQrMatrix("https://music.163.com/login?codekey=01234567-89ab-cdef-0123-456789abcdef");
+    Expect(qrNetease.has_value() && qrNetease->size >= 29 && qrNetease->At(0, 0) && qrNetease->At(3, 3) &&
+               !qrNetease->At(1, 1) && qrNetease->At(0, qrNetease->size - 1),
+           "QR encoder generates valid finder patterns for NetEase URLs");
+    const auto qrKugou = EncodeQrMatrix("https://h5.kugou.com/apps/loginQRCode/html/index.html?qrcode=abc1234567890xyz");
+    Expect(qrKugou.has_value() && qrKugou->size >= 33 && !EncodeQrMatrix("").has_value(),
+           "QR encoder handles Kugou URLs and rejects empty input");
+
     // The music-host test leaves this thread in the MTA. A UI window needs its
     // own STA, so the verification run happens on a fresh thread.
     int winResult = 1;
@@ -404,15 +413,18 @@ void TestNativePageUi() {
         lume::platform::windows::NativePageWindow pageWindow;
         winResult = pageWindow.Run(GetModuleHandleW(nullptr),
             [&](lume::ui::PageCommand cmd) -> std::wstring {
-                if (cmd == lume::ui::PageCommand::Ready) gotReady = true;
+                if (cmd == lume::ui::PageCommand::Ready) {
+                    gotReady = true;
+                    return LR"({"version":1,"type":"app-settings-state","uiTheme":"light-blue"})";
+                }
                 return {};
-            }, true);
+            }, true, L"window.close();");
     });
     windowThread.join();
     const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::steady_clock::now() - started).count();
     Expect(winResult == 0 && gotReady && elapsedMs < 2000,
-           "NativePageWindow verification run emits Ready and closes instantaneously");
+           "NativePageWindow verification run emits Ready, paints first frame, and closes even with legacy script");
 }
 }  // namespace
 

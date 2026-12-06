@@ -232,6 +232,7 @@ add_library(lume-page-window STATIC
   platform/windows/native_page_window.cpp
   platform/windows/native_ui/native_page_model.cpp
   platform/windows/native_ui/native_ui_controls.cpp
+  platform/windows/native_ui/qr_encode.cpp
 )
 target_include_directories(lume-page-window PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_definitions(lume-page-window PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
@@ -248,6 +249,8 @@ target_link_libraries(lume-page-window PRIVATE
   dwrite
   windowscodecs
   crypt32
+  winhttp
+  imm32
   user32
   gdi32
   ole32

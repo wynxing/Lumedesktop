@@ -38,7 +38,6 @@ public:
     void Present();
     HWND Handle() const;
 
-    // The window procedure lives outside the class and must name this type.
     struct State;
 
 private:

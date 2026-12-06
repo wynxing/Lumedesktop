@@ -20,6 +20,7 @@ include(cmake/LayerSessions.cmake)
 include(cmake/LayerApps.cmake)
 
 option(LUME_BUILD_LEGACY_TESTS "Build legacy per-target test executables" OFF)
+option(LUME_BUILD_WEBVIEW_MANAGER_TESTS "Build retired WebView2 manager-page tests" OFF)
 
 if(LUME_BUILD_LEGACY_TESTS)
 add_subdirectory(tests/unit)
@@ -27,28 +28,24 @@ add_subdirectory(tests/unit)
 # Packaging consumes exact target paths from this configuration. Never select
 # an acceptance executable by searching output directories for the first match.
 set(lume_acceptance_probe_targets
-  lume-interface-scale-window-test
   lume-ui-integrity-test
   lume-window-layer-policy-test
   lume-widget-display-restore-test
   lume-application-tray-menu-test
   lume-wallpaper-session-test
-  lume-dynamic-island-test lume-desktop-dynamic-island-test
+  lume-dynamic-island-test
   lume-island-almanac-test
   lume-island-shape-mask-test lume-island-animation-updates-test lume-island-content-motion-test
-  lume-today-todo-session-test lume-desktop-today-todo-test
+  lume-today-todo-session-test
   lume-dock-context-menu-test
-  lume-desktop-dock-settings-test
   lume-dock-interaction-test
   lume-dock-snapshot-cache-test
   lume-dock-reflection-test
-  lume-organizer-desktop-test
   lume-organizer-model-test
   lume-organizer-collapse-test
   lume-dock-application-layer-test
   lume-launchpad-collection-test
   lume-diagnostics-collector-test
-  lume-webview-page-window-test
   lume-application-settings-protocol-test lume-application-settings-service-test
   lume-application-settings-update-test lume-application-settings-file-test lume-application-settings-session-test
   lume-application-settings-installer-test
@@ -58,22 +55,22 @@ set(lume_acceptance_probe_targets
   lume-account-security-test lume-account-jwt-test lume-account-storage-test lume-account-avatar-test
   lume-account-http-test lume-account-backend-test lume-account-session-test lume-account-protocol-test
   lume-account-rotation-test lume-account-background-test lume-account-engagement-test
-  lume-shell-activation-test lume-webview-application-commands-test lume-desktop-settings-account-test
+  lume-shell-activation-test
   lume-installer-shutdown-test
   lume-music-model-test lume-music-cache-test lume-music-provider-test lume-music-local-files-test
   lume-music-host-protocol-test lume-music-host-runtime-test lume-music-audio-engine-test lume-music-http-stream-test
   lume-music-host-client-test lume-music-host-integration-test lume-music-session-test lume-music-lyrics-test
-  lume-music-preferences-test lume-desktop-music-preferences-test lume-music-background-session-test
+  lume-music-preferences-test lume-music-background-session-test
   lume-music-auth-account-test lume-music-auth-http-test lume-music-auth-credentials-test
   lume-music-auth-netease_account-test lume-music-auth-qq_account-test lume-music-auth-kugou_account-test lume-music-auth-qishui_account-test
-  lume-desktop-music-account-test lume-music-system-fonts-test
-  lume-music-font-assets-test lume-music-webview-resources-test
+  lume-music-system-fonts-test
+  lume-music-font-assets-test
   lume-music-library-test lume-music-library_session-test lume-music-library_worker-test
-  lume-music-library_protocol-test lume-music-metadata-test lume-desktop-music-library-test
+  lume-music-library_protocol-test lume-music-metadata-test
   lume-music-online_lyrics-test lume-music-online_provider-test lume-music-online_session-test
   lume-music-provider_credential_lease-test lume-music-desktop_controls-test lume-music-desktop_session-test
   lume-reminder-ledger-test lume-local_reminder_runtime-test lume-reminder_presenter-test
-  lume-todo-session-test lume-todo-board-test lume-desktop-reminder-test lume-native-material-test lume-material-shader-test
+  lume-todo-session-test lume-todo-board-test lume-native-material-test lume-material-shader-test
   lume-material-capture-compatibility-test lume-material-capture-retirement-test lume-material-presentation-recovery-test
   lume-mpv-process-controller-test
   lume-material-capture-permission-test lume-material-capture-permission-session-test
@@ -95,6 +92,22 @@ set(lume_acceptance_probe_targets
   lume-diagnostic-report-test
   lume-minimize-animation-test lume-minimize-animation-runtime-test lume-minimize-animation-session-test
   lume-desktop-taskbar-test)
+if(LUME_BUILD_WEBVIEW_MANAGER_TESTS)
+  list(APPEND lume_acceptance_probe_targets
+    lume-interface-scale-window-test
+    lume-webview-page-window-test
+    lume-webview-application-commands-test
+    lume-desktop-dock-settings-test
+    lume-desktop-dynamic-island-test
+    lume-desktop-today-todo-test
+    lume-desktop-organizer-test
+    lume-desktop-settings-account-test
+    lume-desktop-music-preferences-test
+    lume-desktop-music-account-test
+    lume-desktop-music-library-test
+    lume-music-webview-resources-test
+    lume-desktop-reminder-test)
+endif()
 # lume-desktop-minimize-test drives the minimize card, hidden while
 # options.minimizeVisible is false; it still builds for when it returns.
 set(lume_acceptance_probe_json "{\n")
