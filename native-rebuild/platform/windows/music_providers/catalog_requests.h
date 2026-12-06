@@ -11,4 +11,7 @@ Json KugouCatalogRequest(const char* path, std::map<std::string, std::string> pa
                         std::string body, const char* router, Json& secrets,
                         const Cancelled&, const Exchange&);
 Json QQCatalogComm(Json& secrets, bool playback, const Cancelled&, const Exchange&);
+bool HasQishuiAuth(const Json& secrets);
+Json QishuiPlatformRequest(const char* path, const Json& body, bool requireAuth,
+                           Json& secrets, const Cancelled&, const Exchange&);
 }  // namespace lume::music::auth

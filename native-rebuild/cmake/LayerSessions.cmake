@@ -37,8 +37,6 @@ lume_enable_native_warnings(lume-music-library)
 
 add_library(lume-music-accounts STATIC
   apps/shell/music_provider_account_session.cpp
-  platform/windows/folia_music_runtime.cpp
-  platform/windows/folia_runtime_download.cpp
   platform/windows/music_provider_http.cpp
   platform/windows/music_login_diagnosis.cpp
   platform/windows/music_provider_crypto.cpp
@@ -47,6 +45,7 @@ add_library(lume-music-accounts STATIC
   platform/windows/music_providers/netease_playback.cpp
   platform/windows/music_providers/qq_account.cpp
   platform/windows/music_providers/kugou_account.cpp
+  platform/windows/music_providers/qishui_account.cpp
 )
 target_include_directories(lume-music-accounts PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_features(lume-music-accounts PUBLIC cxx_std_17)

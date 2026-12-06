@@ -24,8 +24,25 @@ foreach ($bits in $bitsList) {
     $machine = if ($bits -eq '32') { 'x86' } else { 'x64' }
     $testing = if ($IncludeVerification) { 'ON' } else { 'OFF' }
     $targets = if ($IncludeVerification) { 'LumeMinimizeHost lume-minimize-animation-runtime-test' } else { 'LumeMinimizeHost' }
-    $command = '""{0}" {1} >nul && set "VSLANG=1033" && cmake -S "{2}" -B "{3}" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=cl -DBUILD_TESTING={4} && cmake --build "{3}" --target {5} --parallel 2"' -f $vcvars,$machine,$source,$build,$testing,$targets
-    & $env:COMSPEC /d /s /c $command *> $buildLog
+    $batch = Join-Path $output "minimize-host-build-$bits.cmd"
+    @(
+        '@echo off'
+        'setlocal'
+        'set "VSCMD_VER="'
+        'set "VSINSTALLDIR="'
+        'set "VCINSTALLDIR="'
+        'set "INCLUDE="'
+        'set "LIB="'
+        'set "LIBPATH="'
+        'set "PATH=C:\Program Files\CMake\bin;C:\Windows\System32;C:\Windows"'
+        ('call "{0}" {1} >nul || exit /b 1' -f $vcvars,$machine)
+        'set "VSLANG=1033"'
+        ('cmake -S "{0}" -B "{1}" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=cl -DBUILD_TESTING={2} || exit /b 1' -f $source,$build,$testing)
+        ('cmake --build "{0}" --target {1} --parallel 2 || exit /b 1' -f $build,$targets)
+    ) | Set-Content -LiteralPath $batch -Encoding ASCII
+    $prevPref = $ErrorActionPreference; $ErrorActionPreference = "Continue"
+    & $env:COMSPEC /d /c $batch *> $buildLog
+    $ErrorActionPreference = $prevPref
     if ($LASTEXITCODE -ne 0) {
         Get-Content -LiteralPath $buildLog -Tail 50
         throw "Minimize animation $bits-bit build failed. Full log: $buildLog"

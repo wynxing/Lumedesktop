@@ -1,5 +1,4 @@
 #include "apps/shell/desktop_application.h"
-#include "platform/windows/folia_music_runtime.h"
 #include "apps/shell/desktop_service_lifecycle.h"
 #include "platform/windows/text_util.h"
 #include "platform/windows/lume_window_ids.h"
@@ -117,8 +116,6 @@ MusicProviderAccountOptions MusicAccountOptions(const DesktopApplicationOptions&
     auto accounts = options.musicAccounts;
     accounts.verification = options.verification;
     accounts.wake = std::move(wake);
-    if (!accounts.verification && !accounts.execute)
-        accounts.runtime = SharedFoliaMusicRuntime(accounts.root);
     return accounts;
 }
 MusicBackgroundSessionOptions MusicBackgroundOptions(const DesktopApplicationOptions& options,
@@ -712,10 +709,6 @@ struct DesktopApplication::State {
     }
     MusicSessionOptions PlaybackOptions() {
         auto value=MusicOptions(options,[this]{Wake();});
-        if (!options.verification && !value.createHost) {
-            auto runtime = SharedFoliaMusicRuntime(options.musicAccounts.root);
-            value.issuedSource = [runtime](std::string_view source) { return runtime->SourceAllowed(source); };
-        }
         value.analysisActive=[this]{ return dynamicIsland.AnalysisActive(); };
         if(!value.resolveSource && !value.resolveAudioSource)value.resolveAudioSource=[this](const auto& track,auto quality,const auto& cancelled){
             return musicOnline.ResolveAudioSource(track,quality,cancelled);
@@ -736,7 +729,6 @@ struct DesktopApplication::State {
     MusicOnlineOptions OnlineOptions() {
         auto value=options.musicOnline;
         value.verification=options.verification;
-        if (!value.verification && !value.execute) value.runtime = SharedFoliaMusicRuntime(options.musicAccounts.root);
         if(!value.acquire)value.acquire=[this](auto provider){return musicAccounts.AcquireCredentials(provider);};
         if(!value.current)value.current=[this](const auto& lease){return musicAccounts.IsCurrent(lease);};
         value.wake=[this]{Wake();};
