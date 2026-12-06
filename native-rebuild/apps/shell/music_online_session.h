@@ -24,7 +24,6 @@ struct MusicOnlineOptions {
     std::function<void(std::vector<music::Track>, std::string, std::string)> play;
     std::function<void()> wake;
     bool verification = false;
-    std::shared_ptr<platform::windows::FoliaMusicRuntime> runtime;
 };
 
 class MusicOnlineSession final {
@@ -33,6 +32,7 @@ public:
     ~MusicOnlineSession();
     MusicOnlineSession(const MusicOnlineSession&) = delete;
     MusicOnlineSession& operator=(const MusicOnlineSession&) = delete;
+
     std::wstring HandlePage(const MusicOnlineCommand&);
     std::optional<std::wstring> DrainNotification();
     std::string ResolveSource(const music::Track&, const music::auth::Cancelled&);
