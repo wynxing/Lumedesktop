@@ -1,6 +1,13 @@
 add_executable(lume-v2-tests v2_core_tests.cpp)
 target_compile_definitions(lume-v2-tests PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
-target_link_libraries(lume-v2-tests PRIVATE lume-core lume-music-host-client lume-organizer-view lume-music-online lume-page-window)
+target_link_libraries(lume-v2-tests PRIVATE
+  lume-core
+  lume-music-host-client
+  lume-organizer-view
+  lume-music-online
+  lume-page-window
+  lume-account-session
+  lume-application-settings-session)
 if(MSVC)
   # Wide Chinese literals in v2_core_tests.cpp are UTF-8. Without this, the
   # system code page swallows the closing quote and MSVC reports C3688.
