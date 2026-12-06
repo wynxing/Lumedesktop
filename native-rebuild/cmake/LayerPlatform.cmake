@@ -48,7 +48,7 @@ lume_enable_native_warnings(lume-music-host-audio)
 add_library(lume-music-host-client STATIC platform/windows/music_host_client.cpp)
 target_include_directories(lume-music-host-client PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_definitions(lume-music-host-client PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
-target_link_libraries(lume-music-host-client PUBLIC lume-core PRIVATE advapi32)
+target_link_libraries(lume-music-host-client PUBLIC lume-core PRIVATE lume-music-host-audio ole32 advapi32)
 lume_enable_native_warnings(lume-music-host-client)
 
 add_library(lume-music-local STATIC platform/windows/music_local_files.cpp platform/windows/music_local_lyrics.cpp)
@@ -199,7 +199,6 @@ target_include_directories(lume-organizer-view PUBLIC ${CMAKE_CURRENT_SOURCE_DIR
 target_compile_definitions(lume-organizer-view PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00 WINVER=0x0A00)
 target_link_libraries(lume-organizer-view PUBLIC lume-widget-ui lume-core PRIVATE lume-platform-windows normaliz shell32 windowscodecs ole32 uuid)
 lume_enable_native_warnings(lume-organizer-view)
-add_dependencies(lume-organizer-view LumeIconHost)
 
 add_library(lume-native-calendar STATIC
   platform/windows/calendar/calendar_todo_editor.cpp
@@ -254,8 +253,3 @@ add_subdirectory(platform/windows/taskbar)
 
 # Whole-song decode for the 音符律动 melody analysis; runs in the shell, apart
 # from the playback host.
-add_library(lume-music-score-source STATIC platform/windows/music_score_source.cpp platform/windows/music_http_stream.cpp platform/windows/music_http_flac_decoder.cpp)
-target_include_directories(lume-music-score-source PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-target_compile_definitions(lume-music-score-source PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
-target_link_libraries(lume-music-score-source PUBLIC lume-core PRIVATE mfplat mfreadwrite mfuuid ole32 winhttp)
-lume_enable_native_warnings(lume-music-score-source)

@@ -102,7 +102,7 @@ function New-LumeCodeSigningContext {
 function Get-LumeOwnedSigningFiles {
     # Explicit ownership allowlist. Pinned mpv, Microsoft and taskbar dependencies
     # must retain their original bytes and are never selected recursively.
-    return @('LumeLauncher.exe', 'LumeShell.exe', 'LumeMusicHost.exe', 'LumeIconHost.exe', 'LumeGlass.dll',
+    return @('LumeLauncher.exe', 'LumeShell.exe', 'LumeGlass.dll',
         'LumeMinimizeHost32.exe', 'LumeMinimizeHost64.exe', 'LumeMinimizeHook32.dll', 'LumeMinimizeHook64.dll',
         'LumeSetupShutdown.exe', 'lume-mpv-stream.dll')
 }

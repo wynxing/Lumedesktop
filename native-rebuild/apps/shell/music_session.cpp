@@ -722,7 +722,7 @@ private:
         if (host) DropHost();
         std::unique_ptr<IMusicPlaybackHost> created;
         if (options.createHost) created = options.createHost();
-        else if (!options.executable.empty()) created = std::make_unique<MusicHostClientAdapter>(options.executable);
+        else created = std::make_unique<MusicHostClientAdapter>(options.executable);
         if (!created) {
             SetError("music-host-unavailable", target.generation);
             return false;
@@ -1110,7 +1110,7 @@ private:
                         if (unchanged) ready = true;
                         else {
                             candidate = options.createHost ? options.createHost() :
-                                options.executable.empty() ? nullptr : std::make_unique<MusicHostClientAdapter>(options.executable);
+                                std::make_unique<MusicHostClientAdapter>(options.executable);
                             ready = candidate && !cancelled() && candidate->Start(onFrame) &&
                                 send("hello") && send("load") && send("setVolume", target.volume) && send("setMuted", 1.0);
                         }
