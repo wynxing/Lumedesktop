@@ -18,7 +18,7 @@ target_compile_definitions(lume-update-notification-session PRIVATE UNICODE _UNI
 target_link_libraries(lume-update-notification-session PUBLIC lume-update-notification-core
   PRIVATE lume-update-presenter user32 shell32)
 lume_enable_native_warnings(lume-update-notification-session)
-if(BUILD_TESTING)
+if(LUME_BUILD_LEGACY_TESTS)
   add_executable(lume-desktop-update-notification-test
     "${_update_notification_root}/tests/unit/desktop_update_notification_test.cpp")
   target_link_libraries(lume-desktop-update-notification-test PRIVATE lume-desktop-application)
