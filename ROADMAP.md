@@ -37,15 +37,13 @@
 
 ## 3. Milestone 与 Issue 拆解
 
-### Milestone 0：基线采集与极简工程骨架
+### Milestone 0：基线采集与极简工程骨架（已完成）
 
 - [x] **Issue #1｜在 `yumiw` 采集原版性能与内存基线（Benchmark Harness）**（PR #1 已合入）
   - 已产出 `tools/bench/measure-baseline.ps1` 与 `tools/bench/bench-baseline.json`。
 
-- [ ] **Issue #2｜清理仓库冗余体量与重构构建工程**
-  - **分工**：`适合 @构建助手`
-  - **内容**：在 `rewrite/native-v2` 清理非运行时历史源码快照与演示大文件（`showcase/`、`ui/tests/`、`ui/music-visualizers/*/source|src` 等，不删当前运行时依赖的页面与第三方许可证）；增加 `LUME_BUILD_LEGACY_TESTS` 选项（默认 `OFF`）跳过近 300 个重型 Legacy 独立 EXE，新增轻量单入口 `lume-v2-tests` 作为默认 `ctest` 核心回归。
-  - **验收**：`cmake --preset windows-release` 干净编译通过，`ctest --preset windows-release` 100% 通过；记录相比基线（`743.2s` / `1.64 GB`）的编译耗时与产物大小缩减数据。
+- [x] **Issue #2｜清理仓库冗余体量与重构构建工程**（PR #2 已合入）
+  - 删除 `showcase/`（释放 `118.7 MB`）；默认 `LUME_BUILD_LEGACY_TESTS=OFF` 跳过近 300 个 Legacy 测试 EXE 并新增 `lume-v2-tests`（`ctest` 1/1 通过）；`windows-release` 干净重编耗时由 `743.2s` 降至 `374.3s`，`release` 目录由 `1.64 GB` 降至 `831.8 MB`（`14` 个 `.exe`）。
 
 ### Milestone 1：彻底消灭外部重型运行时（Node.js 与辅助宿主）
 
