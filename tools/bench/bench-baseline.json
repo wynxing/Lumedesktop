@@ -1,0 +1,494 @@
+{
+    "data_root":  "C:\\Users\\yumiw\\AppData\\Local\\Lume",
+    "shells_left":  0,
+    "sloc":  {
+                 "js_family":  {
+                                   "nonempty_lines":  883305,
+                                   "lines":  957459,
+                                   "extensions":  [
+                                                      ".js",
+                                                      ".ts",
+                                                      ".tsx",
+                                                      ".cjs",
+                                                      ".mjs"
+                                                  ],
+                                   "files":  3924
+                               },
+                 "tracked_files":  5771,
+                 "note":  "Tracked files on the checked-out commit, including vendor. lines includes blank lines.",
+                 "cpp_h":  {
+                               "nonempty_lines":  229197,
+                               "lines":  240414,
+                               "extensions":  [
+                                                  ".cpp",
+                                                  ".h",
+                                                  ".hpp",
+                                                  ".cc",
+                                                  ".cxx",
+                                                  ".hh"
+                                              ],
+                               "files":  1021
+                           }
+             },
+    "measured_at_local":  "2026-12-06 11:19:16",
+    "scenarios":  [
+                      {
+                          "settle_seconds":  8,
+                          "desktop_window_count":  1,
+                          "memory":  {
+                                         "working_set_bytes":  35991552,
+                                         "private_bytes":  42655744,
+                                         "process_count":  1,
+                                         "by_name":  [
+                                                         {
+                                                             "working_set_bytes":  35991552,
+                                                             "private_bytes":  42655744,
+                                                             "name":  "LumeShell",
+                                                             "count":  1
+                                                         }
+                                                     ],
+                                         "processes":  [
+                                                           {
+                                                               "working_set_bytes":  35991552,
+                                                               "pid":  32096,
+                                                               "name":  "LumeShell",
+                                                               "private_bytes":  42655744
+                                                           }
+                                                       ]
+                                     },
+                          "ready_class":  "LumeNativeApplicationTray",
+                          "measured":  true,
+                          "ready_ms":  224,
+                          "started_at":  "2026-12-06 11:18:13",
+                          "name":  "idle_tray",
+                          "root_pid":  32096,
+                          "arguments":  [
+                                            "--tray-only"
+                                        ],
+                          "shells_left":  0,
+                          "ready":  true,
+                          "windows":  [
+                                          "LumeNativeApplicationTray|hidden|32096",
+                                          "LumeLocalReminderRuntime|hidden|32096",
+                                          "Lume.UpdateNotification.Schedule.v1|hidden|32096",
+                                          "LumeMusicMediaDispatch|hidden|32096",
+                                          "LumeNativeWallpaperSession|hidden|32096",
+                                          "LumeDesktopLevelWatch|hidden|32096",
+                                          "GDI+ Hook Window Class|hidden|32096",
+                                          "IME|hidden|32096",
+                                          "IME|hidden|32096"
+                                      ]
+                      },
+                      {
+                          "settle_seconds":  10,
+                          "desktop_window_count":  1,
+                          "memory":  {
+                                         "working_set_bytes":  497594368,
+                                         "private_bytes":  406286336,
+                                         "process_count":  7,
+                                         "by_name":  [
+                                                         {
+                                                             "working_set_bytes":  84840448,
+                                                             "private_bytes":  50642944,
+                                                             "name":  "LumeShell",
+                                                             "count":  1
+                                                         },
+                                                         {
+                                                             "working_set_bytes":  412753920,
+                                                             "private_bytes":  355643392,
+                                                             "name":  "msedgewebview2",
+                                                             "count":  6
+                                                         }
+                                                     ],
+                                         "processes":  [
+                                                           {
+                                                               "working_set_bytes":  84840448,
+                                                               "pid":  2056,
+                                                               "name":  "LumeShell",
+                                                               "private_bytes":  50642944
+                                                           },
+                                                           {
+                                                               "working_set_bytes":  41246720,
+                                                               "pid":  27500,
+                                                               "name":  "msedgewebview2",
+                                                               "private_bytes":  12165120
+                                                           },
+                                                           {
+                                                               "working_set_bytes":  20901888,
+                                                               "pid":  38480,
+                                                               "name":  "msedgewebview2",
+                                                               "private_bytes":  7786496
+                                                           },
+                                                           {
+                                                               "working_set_bytes":  157114368,
+                                                               "pid":  37372,
+                                                               "name":  "msedgewebview2",
+                                                               "private_bytes":  152309760
+                                                           },
+                                                           {
+                                                               "working_set_bytes":  80805888,
+                                                               "pid":  38288,
+                                                               "name":  "msedgewebview2",
+                                                               "private_bytes":  141246464
+                                                           },
+                                                           {
+                                                               "working_set_bytes":  10113024,
+                                                               "pid":  30892,
+                                                               "name":  "msedgewebview2",
+                                                               "private_bytes":  2785280
+                                                           },
+                                                           {
+                                                               "working_set_bytes":  102572032,
+                                                               "pid":  35972,
+                                                               "name":  "msedgewebview2",
+                                                               "private_bytes":  39350272
+                                                           }
+                                                       ]
+                                     },
+                          "ready_class":  "LumeNativeApplicationTray",
+                          "measured":  true,
+                          "ready_ms":  202,
+                          "started_at":  "2026-12-06 11:18:29",
+                          "name":  "interactive_default",
+                          "root_pid":  2056,
+                          "arguments":  [
+
+                                        ],
+                          "shells_left":  0,
+                          "ready":  true,
+                          "windows":  [
+                                          "LumeOriginalPageWindow|visible|2056",
+                                          "Chrome_WidgetWin_0|hidden|38288",
+                                          "Chrome_WidgetWin_0|hidden|35972",
+                                          "Base_PowerMessageWindow|hidden|35972",
+                                          "crashpad_SessionEndWatcher|hidden|30892",
+                                          "LumeNativeApplicationTray|hidden|2056",
+                                          "LumeLocalReminderRuntime|hidden|2056",
+                                          "Lume.UpdateNotification.Schedule.v1|hidden|2056",
+                                          "LumeMusicMediaDispatch|hidden|2056",
+                                          "LumeNativeWallpaperSession|hidden|2056",
+                                          "LumeDesktopLevelWatch|hidden|2056",
+                                          "GDI+ Hook Window Class|hidden|2056",
+                                          "MSCTFIME UI|hidden|2056",
+                                          "IME|hidden|2056",
+                                          "IME|hidden|38288",
+                                          "IME|hidden|35972",
+                                          "IME|hidden|30892",
+                                          "IME|hidden|2056"
+                                      ]
+                      },
+                      {
+                          "windows":  [
+                                          "Chrome_WidgetWin_0|hidden|36800",
+                                          "Chrome_WidgetWin_0|hidden|35452",
+                                          "Base_PowerMessageWindow|hidden|35452",
+                                          "crashpad_SessionEndWatcher|hidden|30864",
+                                          "LumeOriginalPageWindow|visible|37912",
+                                          "LumeNativeApplicationTray|hidden|37912",
+                                          "LumeLocalReminderRuntime|hidden|37912",
+                                          "Lume.UpdateNotification.Schedule.v1|hidden|37912",
+                                          "LumeMusicMediaDispatch|hidden|37912",
+                                          "LumeNativeWallpaperSession|hidden|37912",
+                                          "LumeDesktopLevelWatch|hidden|37912",
+                                          "GDI+ Hook Window Class|hidden|37912",
+                                          "IME|hidden|36800",
+                                          "IME|hidden|35452",
+                                          "IME|hidden|30864",
+                                          "MSCTFIME UI|hidden|37912",
+                                          "IME|hidden|37912",
+                                          "IME|hidden|37912"
+                                      ],
+                          "tray_ready_ms":  204,
+                          "open_ms":  217,
+                          "name":  "settings_page",
+                          "reason":  "second LumeShell posts TrayOpenMessage to the running tray",
+                          "measured":  true,
+                          "memory":  {
+                                         "working_set_bytes":  398663680,
+                                         "private_bytes":  403697664,
+                                         "process_count":  7,
+                                         "by_name":  [
+                                                         {
+                                                             "working_set_bytes":  70467584,
+                                                             "private_bytes":  49332224,
+                                                             "name":  "LumeShell",
+                                                             "count":  1
+                                                         },
+                                                         {
+                                                             "working_set_bytes":  328196096,
+                                                             "private_bytes":  354365440,
+                                                             "name":  "msedgewebview2",
+                                                             "count":  6
+                                                         }
+                                                     ],
+                                         "processes":  [
+                                                           {
+                                                               "working_set_bytes":  128958464,
+                                                               "pid":  6340,
+                                                               "name":  "msedgewebview2",
+                                                               "private_bytes":  151277568
+                                                           },
+                                                           {
+                                                               "working_set_bytes":  53317632,
+                                                               "pid":  36800,
+                                                               "name":  "msedgewebview2",
+                                                               "private_bytes":  141197312
+                                                           },
+                                                           {
+                                                               "working_set_bytes":  10113024,
+                                                               "pid":  30864,
+                                                               "name":  "msedgewebview2",
+                                                               "private_bytes":  2793472
+                                                           },
+                                                           {
+                                                               "working_set_bytes":  86278144,
+                                                               "pid":  35452,
+                                                               "name":  "msedgewebview2",
+                                                               "private_bytes":  39337984
+                                                           },
+                                                           {
+                                                               "working_set_bytes":  70467584,
+                                                               "pid":  37912,
+                                                               "name":  "LumeShell",
+                                                               "private_bytes":  49332224
+                                                           },
+                                                           {
+                                                               "working_set_bytes":  20967424,
+                                                               "pid":  25348,
+                                                               "name":  "msedgewebview2",
+                                                               "private_bytes":  7806976
+                                                           },
+                                                           {
+                                                               "working_set_bytes":  28561408,
+                                                               "pid":  37008,
+                                                               "name":  "msedgewebview2",
+                                                               "private_bytes":  11952128
+                                                           }
+                                                       ]
+                                     },
+                          "page_found":  true
+                      },
+                      {
+                          "measured":  false,
+                          "name":  "video_wallpaper_and_music",
+                          "reason":  "mpv.exe was not found on this machine, and LumeShell has no command line that starts a video wallpaper or a music track. Dynamic wallpaper and music playback were not measured.",
+                          "mpv_paths":  [
+
+                                        ]
+                      }
+                  ],
+    "schema":  "lume-baseline-1",
+    "host":  {
+                 "free_physical_mb":  592,
+                 "total_physical_mb":  16088,
+                 "computer":  "DESKTOP-HDJS01V",
+                 "os":  "Microsoft Windows 11 家庭版 中文版",
+                 "version":  "10.0.26300"
+             },
+    "build":  {
+                  "untimed_ctest_note":  "An earlier ctest without --timeout hung on lume-mpv-process-controller-test and was stopped. The counts below are from the --timeout 20 run.",
+                  "build_end":  "2026-12-06 10:22:36.920",
+                  "configure_seconds":  1.4,
+                  "artifact_bytes":  1757966485,
+                  "tests_skipped":  0,
+                  "timeout_tests":  [
+                                        "lume-clock-interaction-test",
+                                        "lume-mpv-process-controller-test",
+                                        "lume-material-shader-test"
+                                    ],
+                  "tests_failed":  102,
+                  "line_count":  1817,
+                  "ctest_start":  "2026-12-06 10:44:06.980",
+                  "tests_total":  294,
+                  "tests_passed":  192,
+                  "product_binaries":  [
+                                           {
+                                               "bytes":  10338816,
+                                               "name":  "LumeShell.exe"
+                                           },
+                                           {
+                                               "bytes":  949248,
+                                               "name":  "LumeGlass.dll"
+                                           },
+                                           {
+                                               "bytes":  475648,
+                                               "name":  "LumeMusicHost.exe"
+                                           },
+                                           {
+                                               "bytes":  236032,
+                                               "name":  "LumeMinimizeHook64.dll"
+                                           },
+                                           {
+                                               "bytes":  188928,
+                                               "name":  "LumeMinimizeHook32.dll"
+                                           },
+                                           {
+                                               "bytes":  185856,
+                                               "name":  "LumeSetupShutdown.exe"
+                                           },
+                                           {
+                                               "bytes":  165968,
+                                               "name":  "WebView2Loader.dll"
+                                           },
+                                           {
+                                               "bytes":  141312,
+                                               "name":  "LumeIconHost.exe"
+                                           },
+                                           {
+                                               "bytes":  140288,
+                                               "name":  "LumeMinimizeHost64.exe"
+                                           },
+                                           {
+                                               "bytes":  133120,
+                                               "name":  "lume-mpv-stream.dll"
+                                           },
+                                           {
+                                               "bytes":  131072,
+                                               "name":  "LumeLauncher.exe"
+                                           },
+                                           {
+                                               "bytes":  113664,
+                                               "name":  "LumeMinimizeHost32.exe"
+                                           }
+                                       ],
+                  "build_start":  "2026-12-06 10:10:13.760",
+                  "line_status_counts":  {
+                                             "timeout":  3,
+                                             "skipped":  0,
+                                             "failed":  99,
+                                             "passed":  192
+                                         },
+                  "tests_timeout":  3,
+                  "ctest_command":  "ctest --preset windows-release --timeout 20 --output-on-failure -j 2",
+                  "failed_tests":  [
+                                       "lume-desktop-update-notification-test",
+                                       "lume-update-presenter-test",
+                                       "lume-update-presenter-fixture-test",
+                                       "lume-desktop-taskbar-test",
+                                       "lume-desktop-minimize-test",
+                                       "lume-taskbar-runtime-test",
+                                       "lume-taskbar-visibility-test",
+                                       "lume-minimize-animation-runtime-test",
+                                       "lume-minimize-animation-session-test",
+                                       "lume-dock-genie-test",
+                                       "lume-screenshot-image-test",
+                                       "lume-screenshot-editor-test",
+                                       "lume-radial-menu-test",
+                                       "lume-radial-shortcut-test",
+                                       "lume-radial-session-test",
+                                       "lume-dock-window-test",
+                                       "lume-dock-interaction-test",
+                                       "lume-window-layer-policy-test",
+                                       "lume-dock-context-menu-test",
+                                       "lume-desktop-dock-settings-test",
+                                       "lume-desktop-dock-summon-test",
+                                       "lume-launchpad-diagnostics-test",
+                                       "lume-dock-application-layer-test",
+                                       "lume-launchpad-collection-test",
+                                       "lume-island-notification-session-test",
+                                       "lume-island-tools-test",
+                                       "lume-dynamic-island-test",
+                                       "lume-island-browser-overlay-test",
+                                       "lume-dynamic-island-glass-test",
+                                       "lume-desktop-dynamic-island-test",
+                                       "lume-webview-island-release-test",
+                                       "lume-music-material-menu-test",
+                                       "lume-desktop-island-notifications-test",
+                                       "lume-control-center-native-test",
+                                       "lume-wallpaper-session-test",
+                                       "lume-desktop-icons-windows-test",
+                                       "lume-desktop-icons-runtime-test",
+                                       "lume-desktop-icons-session-test",
+                                       "lume-desktop-icons-manager-test",
+                                       "lume-organizer-desktop-test",
+                                       "lume-organizer-session-test",
+                                       "lume-organizer-display-restore-test",
+                                       "lume-organizer-instance-selection-test",
+                                       "lume-organizer-editor-material-test",
+                                       "lume-organizer-selection-dismiss-test",
+                                       "lume-organizer-delete-confirmation-test",
+                                       "lume-organizer-large-collection-test",
+                                       "lume-organizer-collapse-test",
+                                       "lume-desktop-organizer-test",
+                                       "lume-desktop-organizer-narrow-state-test",
+                                       "lume-desktop-organizer-instances-merged-test",
+                                       "lume-desktop-organizer-instances-split-test",
+                                       "lume-weather-session-test",
+                                       "lume-desktop-weather-test",
+                                       "lume-performance-session-test",
+                                       "lume-spectrum-session-test",
+                                       "lume-reminder_presenter-test",
+                                       "lume-calendar-todo-editor-test",
+                                       "lume-calendar-todo-session-test",
+                                       "lume-todo-sheet-native-test",
+                                       "lume-calendar-todo-material-test",
+                                       "lume-native-calendar-window-test",
+                                       "lume-calendar-settings-test",
+                                       "lume-calendar-controller-test",
+                                       "lume-calendar-page-state-test",
+                                       "lume-desktop-settings-account-test",
+                                       "lume-shell-activation-test",
+                                       "lume-application-tray-menu-test",
+                                       "lume-desktop-performance-test",
+                                       "lume-native-material-test",
+                                       "lume-desktop-reminder-test",
+                                       "lume-desktop-application-test",
+                                       "lume-desktop-music-library-test",
+                                       "lume-desktop-music-preferences-test",
+                                       "lume-desktop-music-account-test",
+                                       "lume-music-webview-resources-test",
+                                       "lume-local-settings-file-store-test",
+                                       "lume-webview-application-commands-test",
+                                       "lume-webview-page-window-test",
+                                       "lume-interface-scale-window-test",
+                                       "lume-webview-wallpaper-interaction-test",
+                                       "lume-native-clock-window-test",
+                                       "lume-clock-application-lifecycle-test",
+                                       "lume-today-todo-session-test",
+                                       "lume-desktop-today-todo-test",
+                                       "lume-widget-instances-test",
+                                       "lume-almanac-session-test",
+                                       "lume-widget-display-restore-test",
+                                       "lume-native-widget-window-test",
+                                       "lume-native-widget-material-hit-test",
+                                       "lume-native-widget-drag-release-test",
+                                       "lume-native-widget-desktop-level-test",
+                                       "lume-widget-layer-stress-test",
+                                       "lume-desktop-almanac-test",
+                                       "lume-diagnostic-report-test",
+                                       "lume-private-messages-test",
+                                       "lume-timer-widgets-test",
+                                       "lume-moments-test",
+                                       "lume-organizer-drag-target-test"
+                                   ],
+                  "git_head":  "340e278772f96a6a6b502e4dd4130a6372cccb75",
+                  "git_branch":  "main",
+                  "ctest_seconds":  595.6,
+                  "tests_failed_includes":  "timeouts, segfaults, and nonzero exception exits",
+                  "ctest_log":  "E:\\devs\\lume-ctest.log",
+                  "artifact_dir":  "E:\\devs\\Lumedesktop\\build-artifacts\\native-rebuild\\release",
+                  "config_start":  "2026-12-06 10:10:12.340",
+                  "ctest_end":  "2026-12-06 10:54:02.630",
+                  "summary":  "65% tests passed, 102 tests failed out of 294",
+                  "ctest_exit":  8,
+                  "log_present":  true,
+                  "build_seconds":  743.2
+              },
+    "data_root_existed_before":  true,
+    "installed_lume":  [
+
+                       ],
+    "notes":  [
+
+              ],
+    "mpv":  [
+
+            ],
+    "shell_exe":  "E:\\devs\\Lumedesktop\\build-artifacts\\native-rebuild\\release\\LumeShell.exe",
+    "session":  {
+                    "self_session":  1,
+                    "interactive":  true,
+                    "explorer_pid":  24564,
+                    "explorer_session":  1
+                }
+}
