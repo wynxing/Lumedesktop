@@ -315,6 +315,8 @@ void TestStuckIconExtract() {
 }
 }  // namespace
 
+int RunMarkdownOpenccTests();
+
 int main() {
     TestSettingsCodec();
     TestScreenFit();
@@ -323,6 +325,7 @@ int main() {
     TestNativeMusicProviders();
     TestInProcessMusicHost();
     TestStuckIconExtract();
+    if (RunMarkdownOpenccTests() != 0) return 1;
     std::cout << "lume-v2-tests passed\n";
     return 0;
 }
