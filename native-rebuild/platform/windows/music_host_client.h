@@ -11,8 +11,11 @@
 namespace lume::music {
 
 struct MusicHostClientOptions {
-    // Kept so existing callers can still name a host. Playback does not launch it.
+    // Callers may still name a helper. In-process playback ignores the path.
     std::wstring executable;
+    // Retained for callers. Send does not block on these. Cancellation is
+    // checked before Handle and again before the event handler, so a cancelled
+    // call does not run later work or deliver that event.
     std::uint32_t timeoutMs = 1000;
     std::uint32_t loadTimeoutMs = 10000;
 };

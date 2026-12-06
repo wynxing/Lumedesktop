@@ -787,7 +787,7 @@ $runtimeFiles = @(Get-ChildItem -LiteralPath $stage -Recurse -File | Where-Objec
 })
 # LumeShell code is statically linked into the desktop integration probes.
 # Auxiliary executables and DLLs are external inputs and must invalidate them.
-$runtimeHash = Get-PackageTextHash ((Get-PackageFileSetHash $stage $runtimeFiles) + '|' + $probeHashes['lume-organizer-icon-fixture'])
+$runtimeHash = Get-PackageTextHash (Get-PackageFileSetHash $stage $runtimeFiles)
 $uiHash = Get-PackageFileSetHash $uiRoot @(Get-ChildItem -LiteralPath $uiRoot -Recurse -File)
 $probeResults = [Collections.Generic.List[object]]::new()
 $executedProbes = 0

@@ -234,6 +234,51 @@ int ProbeIcons(const std::filesystem::path& output) {
     }
     LocalFree(args);return failed?1:0;
 }
+
+std::atomic_bool g_iconDelayRelease{false};
+std::atomic_bool g_iconDelayEntered{false};
+std::atomic_bool g_iconDelayLeft{false};
+void HangOrganizerIconExtract() {
+    g_iconDelayEntered.store(true);
+    while(!g_iconDelayRelease.load())Sleep(10);
+    g_iconDelayLeft.store(true);
+}
+void VerifyStuckIconExtract(bool stopRequested) {
+    g_iconDelayRelease.store(false);
+    g_iconDelayEntered.store(false);
+    g_iconDelayLeft.store(false);
+    SetOrganizerIconExtractDelayForTest(HangOrganizerIconExtract);
+    struct Reset {
+        ~Reset() {
+            g_iconDelayRelease.store(true);
+            SetOrganizerIconExtractDelayForTest(nullptr);
+        }
+    } reset;
+    OrganizerIconExtractor extractor(L"",400);
+    std::atomic_bool cancelled{false};
+    std::atomic_bool finished{false};
+    std::shared_ptr<const WidgetBitmap> icon;
+    const auto started=GetTickCount64();
+    std::thread reader([&]{
+        icon=extractor.Read(L"C:\\lume-stuck-icon-test.exe",cancelled);
+        finished.store(true);
+    });
+    Check(Until([&]{return g_iconDelayEntered.load();}),"stuck icon extract reaches the worker");
+    if(stopRequested){
+        const auto stopStarted=GetTickCount64();
+        Check(extractor.Stop(),"stop returns while icon extract is stuck");
+        Check(GetTickCount64()-stopStarted<500,"stop does not join a stuck icon extract");
+    }
+    Check(Until([&]{return finished.load();}),"stuck icon extract returns without waiting for the worker");
+    reader.join();
+    Check(!icon,"a timed out or stopped icon extract returns nothing");
+    const auto elapsed=GetTickCount64()-started;
+    Check(elapsed<2000,"stuck icon extract does not hang the caller");
+    if(!stopRequested)Check(elapsed>=300,"icon extract waits until its timeout");
+    g_iconDelayRelease.store(true);
+    Check(Until([&]{return g_iconDelayLeft.load();}),"stuck icon worker leaves the test hook");
+}
+
 }
 int main(int argc,char**) {
     wchar_t probeOutput[32768]{};
@@ -305,6 +350,8 @@ int main(int argc,char**) {
         cancelled=false;
         Check(!extractor.Read(L"C:\\lume-no-such-icon.ico",cancelled),"a missing icon fails closed");
     }
+    VerifyStuckIconExtract(false);
+    VerifyStuckIconExtract(true);
     const auto batch=[&]{
         OrganizerIconCache cache;
         Check(cache.SetPaths({actual},{}),"production cache starts batch");

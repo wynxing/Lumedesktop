@@ -5,12 +5,13 @@
 #include <string>
 
 namespace lume::platform::windows {
-// Opens a Shell target on the calling thread. Icon extraction no longer
-// starts LumeIconHost.exe.
+// Grants foreground and launches the target on a short-lived thread.
+// OpenShellTarget must not run on the manager's UI thread.
 bool OpenOrganizerTarget(const std::wstring&);
 
-// Extracts icons on the calling thread and keeps a small LRU of the results.
-// The executable argument is accepted and ignored. ActiveHosts() is always 0.
+// Extracts icons on a worker with a timeout and keeps a small LRU of the results.
+// Stop() does not join a stuck Shell extension. The executable argument is
+// accepted and ignored. ActiveHosts() is always 0.
 class OrganizerIconExtractor final {
 public:
     explicit OrganizerIconExtractor(std::wstring executable={},unsigned timeoutMs=2500);
@@ -27,4 +28,8 @@ private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };
+
+// Test seam. Production leaves this null. The extract worker calls it before
+// Shell/WIC work so a test can simulate a stuck extension.
+void SetOrganizerIconExtractDelayForTest(void (*delay)());
 }

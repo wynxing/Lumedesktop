@@ -3,10 +3,15 @@
 #include "core/settings/json_settings_codec.h"
 #include "core/window/screen_fit.h"
 #include "platform/windows/music_host_client.h"
+#include "platform/windows/organizer/organizer_icon_client.h"
 
+#include <atomic>
+#include <chrono>
 #include <cstdlib>
 #include <iostream>
+#include <memory>
 #include <string>
+#include <thread>
 
 namespace {
 void Expect(bool value, const char* message) {
@@ -113,6 +118,69 @@ void TestInProcessMusicHost() {
     client.Stop();
     Expect(!client.Send(lume::music::EncodeHostCommand(command)), "send after stop fails");
 }
+
+std::atomic_bool g_iconDelayRelease{false};
+std::atomic_bool g_iconDelayEntered{false};
+std::atomic_bool g_iconDelayLeft{false};
+
+void HangOrganizerIconExtract() {
+    g_iconDelayEntered.store(true);
+    while (!g_iconDelayRelease.load()) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    g_iconDelayLeft.store(true);
+}
+
+bool WaitFlag(const std::atomic_bool& flag, int milliseconds) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(milliseconds);
+    while (!flag.load()) {
+        if (std::chrono::steady_clock::now() >= deadline) return false;
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    return true;
+}
+
+void VerifyStuckIconExtract(bool stopRequested) {
+    g_iconDelayRelease.store(false);
+    g_iconDelayEntered.store(false);
+    g_iconDelayLeft.store(false);
+    lume::platform::windows::SetOrganizerIconExtractDelayForTest(HangOrganizerIconExtract);
+    struct Reset {
+        ~Reset() {
+            g_iconDelayRelease.store(true);
+            lume::platform::windows::SetOrganizerIconExtractDelayForTest(nullptr);
+        }
+    } reset;
+    lume::platform::windows::OrganizerIconExtractor extractor(L"", 400);
+    std::atomic_bool cancelled{false};
+    std::atomic_bool finished{false};
+    std::shared_ptr<const lume::platform::windows::WidgetBitmap> icon;
+    const auto started = std::chrono::steady_clock::now();
+    std::thread reader([&] {
+        icon = extractor.Read(L"C:\\lume-stuck-icon-test.exe", cancelled);
+        finished.store(true);
+    });
+    Expect(WaitFlag(g_iconDelayEntered, 2000), "stuck icon extract reaches the worker");
+    if (stopRequested) {
+        const auto stopStarted = std::chrono::steady_clock::now();
+        Expect(extractor.Stop(), "stop returns while icon extract is stuck");
+        const auto stopMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - stopStarted).count();
+        Expect(stopMs < 500, "stop does not join a stuck icon extract");
+    }
+    Expect(WaitFlag(finished, 2000), "stuck icon extract returns without waiting for the worker");
+    reader.join();
+    Expect(!icon, "a timed out or stopped icon extract returns nothing");
+    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - started).count();
+    Expect(elapsed < 2000, "stuck icon extract does not hang the caller");
+    if (!stopRequested) Expect(elapsed >= 300, "icon extract waits until its timeout");
+    g_iconDelayRelease.store(true);
+    Expect(WaitFlag(g_iconDelayLeft, 2000), "stuck icon worker leaves the test hook");
+}
+
+void TestStuckIconExtract() {
+    VerifyStuckIconExtract(false);
+    VerifyStuckIconExtract(true);
+}
 }  // namespace
 
 int main() {
@@ -121,6 +189,7 @@ int main() {
     TestMusicModel();
     TestMusicProtocol();
     TestInProcessMusicHost();
+    TestStuckIconExtract();
     std::cout << "lume-v2-tests passed\n";
     return 0;
 }

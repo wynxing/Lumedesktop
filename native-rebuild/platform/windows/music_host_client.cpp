@@ -59,6 +59,7 @@ bool MusicHostClient::Start(EventHandler handler) {
     }
     handler_ = std::move(handler);
     running_ = true;
+    // Timeouts stay on the options for callers. Cancellation, not a join, stops later work.
     (void)options_;
     return true;
 }

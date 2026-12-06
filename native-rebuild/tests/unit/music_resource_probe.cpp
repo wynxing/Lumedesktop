@@ -1,4 +1,4 @@
-// Opt-in acceptance probe. Local silence, real audio host, no manager or accounts.
+// Opt-in acceptance probe. Local silence, in-process audio host, no manager or accounts.
 #include "apps/shell/music_desktop_session.h"
 #include "apps/shell/music_session.h"
 #include "platform/windows/music_host_client.h"
@@ -138,7 +138,7 @@ struct Evidence {
     std::atomic<unsigned> plays{0}, pauses{0}, closes{0};
     std::atomic<double> position{0}, duration{0};
 };
-// Observes matching ACKs only; every request/event still uses the real pipe client.
+// Observes matching ACKs only. Playback stays in this process.
 class ObservedHost final : public shell::IMusicPlaybackHost {
 public:
     ObservedHost(const fs::path& executable, Evidence& evidence)
@@ -219,14 +219,13 @@ HWND OwnWindow(const wchar_t* className) {
     return search.found;
 }
 
-void Run(const fs::path& directory, const fs::path& host, Json& report) {
+void Run(const fs::path& directory, Json& report) {
     Silence(directory / L"silence.wav");
     Processes processes;
     Evidence evidence;
     std::ofstream samples(directory / L"samples.jsonl");
     shell::MusicSessionOptions options;
-    options.executable = host.wstring();
-    options.createHost = [&] { return std::make_unique<ObservedHost>(host, evidence); };
+    options.createHost = [&] { return std::make_unique<ObservedHost>(fs::path{}, evidence); };
     const auto thread = GetCurrentThreadId();
     MSG message{};
     PeekMessageW(&message, nullptr, 0, 0, PM_NOREMOVE);
@@ -282,19 +281,10 @@ void Run(const fs::path& directory, const fs::path& host, Json& report) {
             const auto now = GetTickCount64();
             if (due > now) Pump(static_cast<DWORD>(due - now), sync);
             auto record = second == 0 ? first : processes.Sample();
-            Check((record.at("liveChildren").get<unsigned>() != 0) == hostExpected,
-                "unexpected live child count");
+            Check(record.at("liveChildren").get<unsigned>() == 0,
+                "in-process playback must not keep a helper process");
             Check(music.HostRunning() == hostExpected && music.Snapshot().playing == playing &&
                 desktop.Running() == widget, "phase state changed unexpectedly");
-            if (hostExpected) {
-                unsigned hosts = 0;
-                for (const auto& [pid, process] : processes.tracked)
-                    if (process.parent == GetCurrentProcessId()) {
-                        Check(fs::equivalent(process.image, host), "child is not the requested audio host");
-                        if (WaitForSingleObject(process.handle.get(), 0) == WAIT_TIMEOUT) ++hosts;
-                    }
-                Check(hosts == 1, "expected exactly one live audio host");
-            }
             const auto memory = record.at("privateBytes").get<ULONGLONG>();
             const auto working = record.at("workingSetBytes").get<ULONGLONG>();
             privateSum += static_cast<double>(memory);
@@ -377,29 +367,26 @@ void Run(const fs::path& directory, const fs::path& host, Json& report) {
 int main() {
     int argc = 0;
     auto* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
-    if (!argv || argc != 3) {
+    if (!argv || argc != 2) {
         if (argv) LocalFree(argv);
-        std::cerr << "Usage: lume-music-resource-probe <new-output-directory> <LumeMusicHost.exe>\n";
+        std::cerr << "Usage: lume-music-resource-probe <new-output-directory>\n";
         return 1;
     }
-    const fs::path requested(argv[1]), executable(argv[2]);
+    const fs::path requested(argv[1]);
     LocalFree(argv);
     fs::path directory;
     Json report;
     bool apartment = false, created = false;
     int result = 1;
     try {
-        const auto host = fs::canonical(executable);
-        Check(fs::is_regular_file(host) && _wcsicmp(host.filename().c_str(), L"LumeMusicHost.exe") == 0,
-            "an existing LumeMusicHost.exe is required");
         directory = fs::absolute(requested);
         Check(fs::create_directory(directory), "output must be a new directory with an existing parent");
         created = true;
-        fs::current_path(directory); // The real host inherits only this isolated working directory.
-        report = {{"status", "running"}, {"scope", "MusicSession + MusicDesktopSession/Controls + real LumeMusicHost"},
+        fs::current_path(directory); // Playback stays in this process.
+        report = {{"status", "running"}, {"scope", "MusicSession + MusicDesktopSession/Controls + in-process music host"},
             {"fixture", "120-second local silent PCM WAV, 48000 Hz, stereo, 16 bit; NOT online playback"},
             {"managerWebViewIncluded", false}, {"accountsOrProvidersUsed", false},
-            {"settingsPath", (directory / L"music-widget.json").u8string()}, {"host", host.u8string()},
+            {"settingsPath", (directory / L"music-widget.json").u8string()},
             {"logicalProcessors", GetActiveProcessorCount(ALL_PROCESSOR_GROUPS)}, {"phaseSeconds", PhaseSeconds},
             {"measurement", "Probe (including instrumentation) plus observed descendants. CPU: kernel+user deltas; "
                 "100% one-core = one logical CPU. Memory: private commit and summed working sets (shared pages can "
@@ -410,7 +397,7 @@ int main() {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         apartment = SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED));
         Check(apartment, "COM initialization failed");
-        Run(directory, host, report);
+        Run(directory, report);
         report["status"] = "passed";
         result = 0;
     } catch (const std::exception& error) {

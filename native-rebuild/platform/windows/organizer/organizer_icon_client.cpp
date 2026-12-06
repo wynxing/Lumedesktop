@@ -12,12 +12,16 @@
 #include <wincodec.h>
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <cwchar>
 #include <list>
 #include <mutex>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -207,6 +211,10 @@ public:
         items_.push_front(Item{path, side, std::move(bitmap)});
         while (items_.size() > 32) items_.pop_back();
     }
+    void Clear() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        items_.clear();
+    }
 private:
     struct Item {
         std::wstring path;
@@ -231,15 +239,59 @@ std::shared_ptr<const WidgetBitmap> BitmapFrom(const Message& message) {
     }
     return bitmap;
 }
+using ExtractDelayFn = void (*)();
+std::atomic<ExtractDelayFn> extractDelay{nullptr};
+
+struct ExtractTask {
+    std::mutex mutex;
+    std::atomic_bool abandon{false};
+    bool done = false;
+    std::unique_ptr<Message> message;
+    std::shared_ptr<const WidgetBitmap> bitmap;
+};
+
+void RunExtract(const std::shared_ptr<ExtractTask>& task) {
+    try {
+        if (const auto delay = extractDelay.load(std::memory_order_acquire)) delay();
+        if (!task->abandon.load(std::memory_order_acquire) && task->message &&
+            EnsureSta() && Extract(*task->message)) {
+            auto bitmap = BitmapFrom(*task->message);
+            std::lock_guard<std::mutex> lock(task->mutex);
+            if (!task->abandon.load(std::memory_order_relaxed)) task->bitmap = std::move(bitmap);
+            task->done = true;
+            return;
+        }
+    } catch (...) {}
+    std::lock_guard<std::mutex> lock(task->mutex);
+    task->done = true;
+}
+
 }  // namespace
+
+void SetOrganizerIconExtractDelayForTest(void (*delay)()) {
+    extractDelay.store(delay, std::memory_order_release);
+}
 
 bool OpenOrganizerTarget(const std::wstring& target) {
     if (target.empty() || target.size() >= MaxPath) return false;
-    return OpenShellTarget(target.c_str());
+    AllowSetForegroundWindow(ASFW_ANY);
+    try {
+        std::thread([copy = target] {
+            try { OpenShellTarget(copy.c_str()); }
+            catch (...) {}
+        }).detach();
+    } catch (...) {
+        return false;
+    }
+    return true;
 }
 
 struct OrganizerIconExtractor::Impl {
-    explicit Impl(std::wstring, unsigned) {}
+    explicit Impl(std::wstring, unsigned timeoutMs) : timeoutMs_(timeoutMs) {}
+    unsigned timeoutMs_;
+    std::mutex mutex_;
+    std::condition_variable cv_;
+    bool stopped_ = false;
 };
 
 OrganizerIconExtractor::OrganizerIconExtractor(std::wstring executable, unsigned timeoutMs)
@@ -248,23 +300,77 @@ OrganizerIconExtractor::~OrganizerIconExtractor() = default;
 
 std::shared_ptr<const WidgetBitmap> OrganizerIconExtractor::Read(
     const std::wstring& path, const std::atomic_bool& cancelled, unsigned pixelSize) {
-    if (cancelled || (!LocalPath(path) && !IsDockShellTarget(path))) return {};
+    if (cancelled.load() || (!LocalPath(path) && !IsDockShellTarget(path))) return {};
     if (!pixelSize || pixelSize > MaxSide || path.size() >= MaxPath) return {};
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex_);
+        if (impl_->stopped_) return {};
+    }
     if (auto cached = cache.Find(path, pixelSize)) return cached;
-    if (!EnsureSta()) return {};
-    auto message = std::make_unique<Message>();
-    message->requestedSide = pixelSize;
-    message->pathLength = static_cast<std::uint32_t>(path.size());
-    std::copy(path.begin(), path.end(), message->path);
-    message->path[path.size()] = L'\0';
-    if (cancelled || !Extract(*message)) return {};
-    auto bitmap = BitmapFrom(*message);
-    if (!bitmap || cancelled) return {};
+    auto task = std::make_shared<ExtractTask>();
+    task->message = std::make_unique<Message>();
+    task->message->requestedSide = pixelSize;
+    task->message->pathLength = static_cast<std::uint32_t>(path.size());
+    std::copy(path.begin(), path.end(), task->message->path);
+    task->message->path[path.size()] = L'\0';
+    try {
+        std::thread([task] { RunExtract(task); }).detach();
+    } catch (...) {
+        return {};
+    }
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(impl_->timeoutMs_);
+    std::shared_ptr<const WidgetBitmap> bitmap;
+    try {
+        std::unique_lock<std::mutex> lock(impl_->mutex_);
+        while (true) {
+            {
+                std::lock_guard<std::mutex> taskLock(task->mutex);
+                if (task->done) {
+                    bitmap = task->bitmap;
+                    break;
+                }
+            }
+            if (impl_->stopped_ || cancelled.load()) {
+                task->abandon.store(true, std::memory_order_release);
+                return {};
+            }
+            if (std::chrono::steady_clock::now() >= deadline) {
+                task->abandon.store(true, std::memory_order_release);
+                return {};
+            }
+            impl_->cv_.wait_for(lock, std::chrono::milliseconds(20));
+        }
+        if (impl_->stopped_ || cancelled.load() || !bitmap) {
+            task->abandon.store(true, std::memory_order_release);
+            return {};
+        }
+    } catch (...) {
+        task->abandon.store(true, std::memory_order_release);
+        return {};
+    }
     cache.Put(path, pixelSize, bitmap);
+    bool stopped = false;
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex_);
+        stopped = impl_->stopped_ || cancelled.load();
+    }
+    if (stopped) {
+        task->abandon.store(true, std::memory_order_release);
+        cache.Clear();
+        return {};
+    }
     return bitmap;
 }
 
-bool OrganizerIconExtractor::Stop() { return true; }
+bool OrganizerIconExtractor::Stop() {
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex_);
+        impl_->stopped_ = true;
+    }
+    impl_->cv_.notify_all();
+    cache.Clear();
+    return true;
+}
 unsigned OrganizerIconExtractor::ProcessId() const { return 0; }
 unsigned OrganizerIconExtractor::ActiveHosts() { return 0; }
 unsigned OrganizerIconExtractor::PendingCleanup() { return 0; }
