@@ -137,14 +137,14 @@ void DrawFormatBits(std::vector<std::uint8_t>& mods, std::vector<bool>& isFunc,
     for (int i = 0; i < 10; ++i) rem = (rem << 1) ^ ((rem >> 9) * 0x537);
     const std::uint32_t bits = (static_cast<std::uint32_t>(data << 10) | static_cast<std::uint32_t>(rem)) ^ 0x5412u;
 
-    for (int i = 0; i <= 5; ++i) SetFunctionModule(mods, isFunc, size, 8, i, ((bits >> i) & 1u) != 0);
-    SetFunctionModule(mods, isFunc, size, 8, 7, ((bits >> 6) & 1u) != 0);
+    for (int i = 0; i <= 5; ++i) SetFunctionModule(mods, isFunc, size, 8, i, ((bits >> (14 - i)) & 1u) != 0);
+    SetFunctionModule(mods, isFunc, size, 8, 7, ((bits >> 8) & 1u) != 0);
     SetFunctionModule(mods, isFunc, size, 8, 8, ((bits >> 7) & 1u) != 0);
-    SetFunctionModule(mods, isFunc, size, 7, 8, ((bits >> 8) & 1u) != 0);
-    for (int i = 9; i < 15; ++i) SetFunctionModule(mods, isFunc, size, 14 - i, 8, ((bits >> i) & 1u) != 0);
+    SetFunctionModule(mods, isFunc, size, 7, 8, ((bits >> 6) & 1u) != 0);
+    for (int i = 9; i < 15; ++i) SetFunctionModule(mods, isFunc, size, 14 - i, 8, ((bits >> (14 - i)) & 1u) != 0);
 
-    for (int i = 0; i < 8; ++i) SetFunctionModule(mods, isFunc, size, size - 1 - i, 8, ((bits >> i) & 1u) != 0);
-    for (int i = 8; i < 15; ++i) SetFunctionModule(mods, isFunc, size, 8, size - 15 + i, ((bits >> i) & 1u) != 0);
+    for (int i = 0; i < 7; ++i) SetFunctionModule(mods, isFunc, size, size - 1 - i, 8, ((bits >> (14 - i)) & 1u) != 0);
+    for (int i = 7; i < 15; ++i) SetFunctionModule(mods, isFunc, size, 8, size - 15 + i, ((bits >> (14 - i)) & 1u) != 0);
     SetFunctionModule(mods, isFunc, size, size - 8, 8, true);
 }
 

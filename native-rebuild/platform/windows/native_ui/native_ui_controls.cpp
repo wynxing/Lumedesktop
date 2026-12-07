@@ -135,22 +135,40 @@ void UiInteractionState::ClearPointerStates() {
 }
 
 NativeSurface::~NativeSurface() {
-    {
-        std::lock_guard lock(netMutex_);
-        stopNetWorker_ = true;
-        pendingUrls_.clear();
-        queuedUrls_.clear();
-        completedImages_.clear();
-    }
-    netCv_.notify_all();
-    if (netWorker_.joinable()) netWorker_.join();
+    SetNotifyTarget(nullptr, 0);
+    StopNetworkWorker();
     DiscardDeviceResources();
     wic_.Reset();
     dwrite_.Reset();
     d2dFactory_.Reset();
 }
 
+void NativeSurface::StopNetworkWorker() {
+    {
+        std::lock_guard lock(netMutex_);
+        stopNetWorker_ = true;
+        pendingUrls_.clear();
+        queuedUrls_.clear();
+        completedImages_.clear();
+        completedBytes_ = 0;
+    }
+    {
+        std::lock_guard lock(handleMutex_);
+        if (activeRequest_) {
+            WinHttpCloseHandle(static_cast<HINTERNET>(activeRequest_));
+            activeRequest_ = nullptr;
+        }
+        if (activeSession_) {
+            WinHttpCloseHandle(static_cast<HINTERNET>(activeSession_));
+            activeSession_ = nullptr;
+        }
+    }
+    netCv_.notify_all();
+    if (netWorker_.joinable()) netWorker_.join();
+}
+
 void NativeSurface::SetNotifyTarget(HWND hwnd, UINT message) noexcept {
+    std::lock_guard lock(netMutex_);
     notifyHwnd_ = hwnd;
     notifyMsg_ = message;
 }
@@ -400,53 +418,94 @@ IDWriteTextFormat* NativeSurface::TextFormat(float sizeDip, bool semibold,
 
 namespace {
 
+constexpr std::uint64_t kFailureRetryCooldownMs = 30000;
+constexpr std::size_t kMaxCompletedImages = 16;
+constexpr std::size_t kMaxCompletedBytes = 16 * 1024 * 1024;
+
 bool IsHttpUrl(std::wstring_view value) noexcept {
     return value.rfind(L"https://", 0) == 0 || value.rfind(L"http://", 0) == 0;
 }
 
-std::vector<std::uint8_t> FetchImageBytesHttp(const std::wstring& url) {
+std::vector<std::uint8_t> FetchImageBytesHttp(const std::wstring& url,
+    std::mutex& handleMutex, void*& activeSession, void*& activeRequest, const std::atomic<bool>& stopFlag) {
     constexpr std::size_t kMaxImageBytes = 4 * 1024 * 1024;
-    if (url.empty() || url.size() > 2048) return {};
+    if (url.empty() || url.size() > 2048 || stopFlag.load()) return {};
 
     URL_COMPONENTS uc{};
     uc.dwStructSize = sizeof(uc);
     wchar_t host[256]{};
     wchar_t path[1536]{};
+    wchar_t extra[1536]{};
     uc.lpszHostName = host;
     uc.dwHostNameLength = 255;
     uc.lpszUrlPath = path;
     uc.dwUrlPathLength = 1535;
+    uc.lpszExtraInfo = extra;
+    uc.dwExtraInfoLength = 1535;
     if (!WinHttpCrackUrl(url.c_str(), static_cast<DWORD>(url.size()), 0, &uc)) return {};
     if (!host[0]) return {};
 
     const bool useTls = (uc.nScheme == INTERNET_SCHEME_HTTPS);
     if (uc.nScheme != INTERNET_SCHEME_HTTP && !useTls) return {};
-    const wchar_t* reqPath = path[0] ? path : L"/";
+    std::wstring reqPath = path[0] ? std::wstring(path) : std::wstring(L"/");
+    reqPath += extra;
 
-    struct HttpCloser {
-        HINTERNET h = nullptr;
-        ~HttpCloser() { if (h) WinHttpCloseHandle(h); }
-    };
-    HttpCloser session{WinHttpOpen(L"LumeNativeUi/1.1", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-        WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0)};
-    if (!session.h) return {};
-    WinHttpSetTimeouts(session.h, 4000, 4000, 4000, 6000);
+    struct SafeHandles {
+        std::mutex& mtx;
+        void*& sharedSession;
+        void*& sharedReq;
+        HINTERNET session = nullptr;
+        HINTERNET conn = nullptr;
+        HINTERNET req = nullptr;
+        ~SafeHandles() {
+            std::lock_guard lock(mtx);
+            if (req) {
+                if (sharedReq == req) sharedReq = nullptr;
+                else req = nullptr;
+            }
+            if (session) {
+                if (sharedSession == session) sharedSession = nullptr;
+                else session = nullptr;
+            }
+            if (req) WinHttpCloseHandle(req);
+            if (conn) WinHttpCloseHandle(conn);
+            if (session) WinHttpCloseHandle(session);
+        }
+    } handles{handleMutex, activeSession, activeRequest};
 
-    HttpCloser conn{WinHttpConnect(session.h, host, uc.nPort, 0)};
-    if (!conn.h) return {};
+    handles.session = WinHttpOpen(L"LumeNativeUi/1.1", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+        WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    if (!handles.session) return {};
+    {
+        std::lock_guard lock(handleMutex);
+        if (stopFlag) return {};
+        activeSession = handles.session;
+    }
+    WinHttpSetTimeouts(handles.session, 4000, 4000, 4000, 6000);
+
+    handles.conn = WinHttpConnect(handles.session, host, uc.nPort, 0);
+    if (!handles.conn) return {};
 
     const DWORD flags = useTls ? WINHTTP_FLAG_SECURE : 0;
-    HttpCloser req{WinHttpOpenRequest(conn.h, L"GET", reqPath, nullptr,
-        WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, flags)};
-    if (!req.h) return {};
+    handles.req = WinHttpOpenRequest(handles.conn, L"GET", reqPath.c_str(), nullptr,
+        WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, flags);
+    if (!handles.req) return {};
+    {
+        std::lock_guard lock(handleMutex);
+        if (stopFlag) return {};
+        activeRequest = handles.req;
+    }
 
-    if (!WinHttpSendRequest(req.h, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
-        !WinHttpReceiveResponse(req.h, nullptr)) {
+    DWORD redirectPolicy = WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS;
+    WinHttpSetOption(handles.req, WINHTTP_OPTION_REDIRECT_POLICY, &redirectPolicy, sizeof(redirectPolicy));
+
+    if (!WinHttpSendRequest(handles.req, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
+        !WinHttpReceiveResponse(handles.req, nullptr)) {
         return {};
     }
     DWORD status = 0;
     DWORD statusLen = sizeof(status);
-    if (!WinHttpQueryHeaders(req.h, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+    if (!WinHttpQueryHeaders(handles.req, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
         WINHTTP_HEADER_NAME_BY_INDEX, &status, &statusLen, WINHTTP_NO_HEADER_INDEX) ||
         status < 200 || status >= 300) {
         return {};
@@ -454,17 +513,60 @@ std::vector<std::uint8_t> FetchImageBytesHttp(const std::wstring& url) {
 
     std::vector<std::uint8_t> out;
     for (;;) {
+        if (stopFlag) return {};
         DWORD avail = 0;
-        if (!WinHttpQueryDataAvailable(req.h, &avail) || !avail) break;
+        if (!WinHttpQueryDataAvailable(handles.req, &avail) || !avail) break;
         if (out.size() + avail > kMaxImageBytes) return {};
         const std::size_t prev = out.size();
         out.resize(prev + avail);
         DWORD read = 0;
-        if (!WinHttpReadData(req.h, out.data() + prev, avail, &read)) return {};
+        if (!WinHttpReadData(handles.req, out.data() + prev, avail, &read)) return {};
         out.resize(prev + read);
         if (read == 0) break;
     }
     return out;
+}
+
+bool DecodeBytesToPbgra(IWICImagingFactory* wic, const std::uint8_t* data, std::size_t size,
+    unsigned& outW, unsigned& outH, std::vector<std::uint8_t>& outPixels) {
+    if (!wic || !data || !size || size > 4 * 1024 * 1024) return false;
+    HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, size);
+    if (!mem) return false;
+    void* ptr = GlobalLock(mem);
+    if (!ptr) {
+        GlobalFree(mem);
+        return false;
+    }
+    std::memcpy(ptr, data, size);
+    GlobalUnlock(mem);
+
+    Microsoft::WRL::ComPtr<IStream> stream;
+    if (FAILED(CreateStreamOnHGlobal(mem, TRUE, stream.GetAddressOf()))) {
+        GlobalFree(mem);
+        return false;
+    }
+    Microsoft::WRL::ComPtr<IWICBitmapDecoder> decoder;
+    if (FAILED(wic->CreateDecoderFromStream(stream.Get(), nullptr, WICDecodeMetadataCacheOnDemand,
+        decoder.GetAddressOf()))) return false;
+    Microsoft::WRL::ComPtr<IWICBitmapFrameDecode> frame;
+    if (FAILED(decoder->GetFrame(0, frame.GetAddressOf()))) return false;
+    UINT w = 0, h = 0;
+    if (FAILED(frame->GetSize(&w, &h)) || !w || !h || w > 4096 || h > 4096) return false;
+    const std::size_t byteSize = static_cast<std::size_t>(w) * static_cast<std::size_t>(h) * 4u;
+    if (byteSize > 16 * 1024 * 1024) return false;
+
+    Microsoft::WRL::ComPtr<IWICFormatConverter> converter;
+    if (FAILED(wic->CreateFormatConverter(converter.GetAddressOf()))) return false;
+    if (FAILED(converter->Initialize(frame.Get(), GUID_WICPixelFormat32bppPBGRA,
+        WICBitmapDitherTypeNone, nullptr, 0.0, WICBitmapPaletteTypeCustom))) return false;
+    outPixels.resize(byteSize);
+    if (FAILED(converter->CopyPixels(nullptr, w * 4u, static_cast<UINT>(byteSize), outPixels.data()))) {
+        outPixels.clear();
+        return false;
+    }
+    outW = w;
+    outH = h;
+    return true;
 }
 
 Microsoft::WRL::ComPtr<ID2D1Bitmap> ConvertDecoderToBitmap(IWICImagingFactory* wic,
@@ -495,26 +597,15 @@ Microsoft::WRL::ComPtr<ID2D1Bitmap> NativeSurface::DecodeBitmapFromFile(const st
 Microsoft::WRL::ComPtr<ID2D1Bitmap> NativeSurface::DecodeBitmapFromBytes(
     const std::uint8_t* data, std::size_t size) {
     auto* rt = RenderTarget();
-    if (!wic_ || !rt || !data || !size || size > 4 * 1024 * 1024) return {};
-    HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, size);
-    if (!mem) return {};
-    void* ptr = GlobalLock(mem);
-    if (!ptr) {
-        GlobalFree(mem);
-        return {};
-    }
-    std::memcpy(ptr, data, size);
-    GlobalUnlock(mem);
-
-    Microsoft::WRL::ComPtr<IStream> stream;
-    if (FAILED(CreateStreamOnHGlobal(mem, TRUE, stream.GetAddressOf()))) {
-        GlobalFree(mem);
-        return {};
-    }
-    Microsoft::WRL::ComPtr<IWICBitmapDecoder> decoder;
-    if (FAILED(wic_->CreateDecoderFromStream(stream.Get(), nullptr, WICDecodeMetadataCacheOnDemand,
-        decoder.GetAddressOf()))) return {};
-    return ConvertDecoderToBitmap(wic_.Get(), decoder.Get(), rt);
+    if (!wic_ || !rt) return {};
+    unsigned w = 0, h = 0;
+    std::vector<std::uint8_t> pixels;
+    if (!DecodeBytesToPbgra(wic_.Get(), data, size, w, h, pixels)) return {};
+    Microsoft::WRL::ComPtr<ID2D1Bitmap> bmp;
+    if (FAILED(rt->CreateBitmap(D2D1::SizeU(w, h), pixels.data(), w * 4u,
+        D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED)),
+        bmp.GetAddressOf()))) return {};
+    return bmp;
 }
 
 Microsoft::WRL::ComPtr<ID2D1Bitmap> NativeSurface::DecodeBitmapFromDataUri(std::wstring_view dataUri) {
@@ -539,24 +630,42 @@ Microsoft::WRL::ComPtr<ID2D1Bitmap> NativeSurface::DecodeBitmapFromDataUri(std::
 }
 
 void NativeSurface::ImageWorkerLoop() {
+    const HRESULT comHr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    Microsoft::WRL::ComPtr<IWICImagingFactory> workerWic;
+    if (SUCCEEDED(comHr) || comHr == RPC_E_CHANGED_MODE) {
+        CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+            IID_PPV_ARGS(workerWic.GetAddressOf()));
+    }
     for (;;) {
         std::wstring url;
         {
             std::unique_lock lock(netMutex_);
             netCv_.wait(lock, [&] { return stopNetWorker_ || !pendingUrls_.empty(); });
-            if (stopNetWorker_) return;
+            if (stopNetWorker_) break;
             url = std::move(pendingUrls_.front());
             pendingUrls_.pop_front();
         }
-        auto bytes = FetchImageBytesHttp(url);
+        auto bytes = FetchImageBytesHttp(url, handleMutex_, activeSession_, activeRequest_, stopNetWorker_);
+        DecodedImage result;
+        result.key = url;
+        if (!bytes.empty() && workerWic && !stopNetWorker_) {
+            DecodeBytesToPbgra(workerWic.Get(), bytes.data(), bytes.size(),
+                result.width, result.height, result.bgraPixels);
+        }
+
         HWND targetHwnd = nullptr;
         UINT targetMsg = 0;
         {
             std::lock_guard lock(netMutex_);
             queuedUrls_.erase(url);
             if (!stopNetWorker_) {
-                if (completedImages_.size() < 64) {
-                    completedImages_.push_back({std::move(url), std::move(bytes)});
+                const std::size_t payloadBytes = result.bgraPixels.size();
+                if (completedImages_.size() < kMaxCompletedImages &&
+                    completedBytes_ + payloadBytes <= kMaxCompletedBytes) {
+                    completedBytes_ += payloadBytes;
+                    completedImages_.push_back(std::move(result));
+                } else if (payloadBytes == 0 && completedImages_.size() < kMaxCompletedImages) {
+                    completedImages_.push_back(std::move(result));
                 }
                 targetHwnd = notifyHwnd_;
                 targetMsg = notifyMsg_;
@@ -564,6 +673,8 @@ void NativeSurface::ImageWorkerLoop() {
         }
         if (targetHwnd && targetMsg) PostMessageW(targetHwnd, targetMsg, 0, 0);
     }
+    workerWic.Reset();
+    if (SUCCEEDED(comHr)) CoUninitialize();
 }
 
 void NativeSurface::EnqueueRemoteImage(const std::wstring& url) {
@@ -578,25 +689,31 @@ void NativeSurface::EnqueueRemoteImage(const std::wstring& url) {
 }
 
 bool NativeSurface::DrainCompletedDownloads() {
-    std::vector<DownloadedImage> items;
+    std::vector<DecodedImage> items;
     {
         std::lock_guard lock(netMutex_);
         if (completedImages_.empty()) return false;
         items.swap(completedImages_);
+        completedBytes_ = 0;
     }
+    auto* rt = RenderTarget();
     bool updated = false;
+    const auto now = GetTickCount64();
     for (const auto& item : items) {
-        if (item.bytes.empty()) {
-            if (failedImages_.size() > 256) failedImages_.clear();
-            failedImages_.insert(item.key);
+        if (item.bgraPixels.empty() || !rt || !item.width || !item.height) {
+            if (failedImages_.size() > 128) failedImages_.clear();
+            failedImages_[item.key] = now;
             continue;
         }
-        auto decoded = DecodeBitmapFromBytes(item.bytes.data(), item.bytes.size());
-        if (!decoded) {
-            if (failedImages_.size() > 256) failedImages_.clear();
-            failedImages_.insert(item.key);
+        Microsoft::WRL::ComPtr<ID2D1Bitmap> decoded;
+        if (FAILED(rt->CreateBitmap(D2D1::SizeU(item.width, item.height), item.bgraPixels.data(),
+            item.width * 4u, D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED)),
+            decoded.GetAddressOf()))) {
+            if (failedImages_.size() > 128) failedImages_.clear();
+            failedImages_[item.key] = now;
             continue;
         }
+        failedImages_.erase(item.key);
         TrimBitmapCache(47);
         bitmapLru_.push_front(item.key);
         bitmaps_.emplace(item.key, BitmapEntry{std::move(decoded), bitmapLru_.begin()});
@@ -612,7 +729,11 @@ ID2D1Bitmap* NativeSurface::LoadCachedBitmap(std::wstring_view keyOrPath) {
         bitmapLru_.splice(bitmapLru_.begin(), bitmapLru_, it->second.lruIt);
         return it->second.bitmap.Get();
     }
-    if (failedImages_.count(key)) return nullptr;
+    const auto now = GetTickCount64();
+    if (const auto fit = failedImages_.find(key); fit != failedImages_.end()) {
+        if (now - fit->second < kFailureRetryCooldownMs) return nullptr;
+        failedImages_.erase(fit);
+    }
 
     if (IsHttpUrl(key)) {
         EnqueueRemoteImage(key);
@@ -622,8 +743,8 @@ ID2D1Bitmap* NativeSurface::LoadCachedBitmap(std::wstring_view keyOrPath) {
         ? DecodeBitmapFromDataUri(key)
         : DecodeBitmapFromFile(key);
     if (!decoded) {
-        if (failedImages_.size() > 256) failedImages_.clear();
-        failedImages_.insert(key);
+        if (failedImages_.size() > 128) failedImages_.clear();
+        failedImages_[key] = now;
         return nullptr;
     }
     TrimBitmapCache(47);
@@ -703,7 +824,7 @@ void NativeSurface::DrawQrCode(std::string_view utf8Text, const UiRect& rect) {
     auto* br = Brush(D2D1::ColorF(0.06f, 0.06f, 0.08f, 1.f));
     if (!br) return;
 
-    constexpr int quiet = 2;
+    constexpr int quiet = 4;
     const int grid = qr.size + quiet * 2;
     const float side = std::min(rect.w, rect.h);
     const float cell = side / static_cast<float>(grid);

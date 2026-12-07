@@ -334,11 +334,16 @@ struct NativePageWindow::State final : std::enable_shared_from_this<State> {
         if (verification) {
             // Render one offscreen composition frame so verification tests cover D3D/D2D/DComp setup.
             Paint();
+            const std::string dcompMsg = std::string("dcomp=") + (surface.UsesDirectComposition() ? "1" : "0");
+            diag::Log("native-startup", dcompMsg);
+            std::cout << "native-startup " << dcompMsg << '\n';
         } else if (hwnd) {
             ShowWindow(hwnd, SW_SHOWNORMAL);
             UpdateWindow(hwnd);
             desktop_level::ManagerSelected();
             UpdateVisibility(IsIconic(hwnd) != FALSE);
+            const std::string dcompMsg = std::string("dcomp=") + (surface.UsesDirectComposition() ? "1" : "0");
+            diag::Log("native-startup", dcompMsg);
         }
         DispatchPageCommand(ui::PageCommand::Ready);
         if (verification && hwnd) PostMessageW(hwnd, WM_CLOSE, 0, 0);
@@ -348,6 +353,7 @@ struct NativePageWindow::State final : std::enable_shared_from_this<State> {
         if (closing) return;
         closing = true;
         if (hwnd) KillTimer(hwnd, kRenderTickTimer);
+        surface.SetNotifyTarget(nullptr, 0);
         surface.DiscardDeviceResources();
         handler = {};
         wallpaperHandler = {};
@@ -356,6 +362,14 @@ struct NativePageWindow::State final : std::enable_shared_from_this<State> {
         applicationHandler = {};
         visibilityHandler = {};
         musicFontAssetLookup = {};
+    }
+
+    void AppendCommittedText(std::wstring_view text) {
+        auto* buf = ActiveInputBuffer();
+        if (!buf) return;
+        for (wchar_t ch : text) {
+            if (ch >= 32 && buf->size() < 120) buf->push_back(ch);
+        }
     }
 
     std::wstring* ActiveInputBuffer() noexcept {
@@ -1358,11 +1372,27 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
         state->imeComposition.clear();
         break;
     case WM_IME_COMPOSITION: {
+        if (lparam & GCS_RESULTSTR) {
+            HIMC himc = ImmGetContext(hwnd);
+            if (himc) {
+                const LONG bytes = ImmGetCompositionStringW(himc, GCS_RESULTSTR, nullptr, 0);
+                if (bytes > 0 && bytes <= 1024) {
+                    std::wstring committed(static_cast<std::size_t>(bytes) / sizeof(wchar_t), L'\0');
+                    ImmGetCompositionStringW(himc, GCS_RESULTSTR, committed.data(), static_cast<DWORD>(bytes));
+                    state->AppendCommittedText(committed);
+                }
+                ImmReleaseContext(hwnd, himc);
+            }
+            state->imeComposition.clear();
+            state->MarkDirtyAndRedraw();
+            lparam &= ~static_cast<LPARAM>(GCS_RESULTSTR);
+            if (!lparam) return 0;
+        }
         if (lparam & GCS_COMPSTR) {
             HIMC himc = ImmGetContext(hwnd);
             if (himc) {
                 const LONG bytes = ImmGetCompositionStringW(himc, GCS_COMPSTR, nullptr, 0);
-                if (bytes > 0) {
+                if (bytes > 0 && bytes <= 1024) {
                     std::wstring comp(static_cast<std::size_t>(bytes) / sizeof(wchar_t), L'\0');
                     ImmGetCompositionStringW(himc, GCS_COMPSTR, comp.data(), static_cast<DWORD>(bytes));
                     state->imeComposition = std::move(comp);
@@ -1379,6 +1409,10 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
         state->imeComposition.clear();
         state->MarkDirtyAndRedraw();
         break;
+    case WM_IME_CHAR:
+        state->imeComposition.clear();
+        state->HandleChar(static_cast<wchar_t>(wparam));
+        return 0;
     case WM_CHAR:
         state->imeComposition.clear();
         state->HandleChar(static_cast<wchar_t>(wparam));

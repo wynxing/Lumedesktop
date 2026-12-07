@@ -396,10 +396,21 @@ void TestNativePageUi() {
     Expect(lume::ui::ParseWallpaperPageJson(L"{\"version\":1,\"scope\":\"wallpaper\",\"action\":\"refresh\"}").has_value(),
            "wallpaper command parser healthy");
 
+    const auto qrHello = EncodeQrMatrix("hello");
+    Expect(qrHello.has_value() && qrHello->size == 21, "hello encodes as Version 1 (21x21) QR");
+    // Exact ISO/IEC 18004 reference row 8 (left format bar + timing bit): #.#.#.#..
+    Expect(qrHello->At(8, 0) && !qrHello->At(8, 1) && qrHello->At(8, 2) && !qrHello->At(8, 3) &&
+               qrHello->At(8, 4) && !qrHello->At(8, 5) && qrHello->At(8, 6) && !qrHello->At(8, 7) && !qrHello->At(8, 8),
+           "QR format bar MSB-to-LSB ordering matches ISO/IEC 18004 (hello mask 0)");
+    // Exact ISO/IEC 18004 dark module + bottom-left format bit 14 at (size-1, 8)
+    Expect(qrHello->At(qrHello->size - 8, 8) && qrHello->At(qrHello->size - 1, 8),
+           "QR dark module and bottom-left format strip match spec");
+
     const auto qrNetease = EncodeQrMatrix("https://music.163.com/login?codekey=01234567-89ab-cdef-0123-456789abcdef");
     Expect(qrNetease.has_value() && qrNetease->size >= 29 && qrNetease->At(0, 0) && qrNetease->At(3, 3) &&
-               !qrNetease->At(1, 1) && qrNetease->At(0, qrNetease->size - 1),
-           "QR encoder generates valid finder patterns for NetEase URLs");
+               !qrNetease->At(1, 1) && qrNetease->At(0, qrNetease->size - 1) &&
+               qrNetease->At(qrNetease->size - 8, 8),
+           "QR encoder generates valid V5 matrix for NetEase URLs");
     const auto qrKugou = EncodeQrMatrix("https://h5.kugou.com/apps/loginQRCode/html/index.html?qrcode=abc1234567890xyz");
     Expect(qrKugou.has_value() && qrKugou->size >= 33 && !EncodeQrMatrix("").has_value(),
            "QR encoder handles Kugou URLs and rejects empty input");
@@ -428,6 +439,8 @@ void TestNativePageUi() {
 }
 }  // namespace
 
+int RunMarkdownOpenccTests();
+
 int main() {
     TestSettingsCodec();
     TestScreenFit();
@@ -437,6 +450,7 @@ int main() {
     TestInProcessMusicHost();
     TestStuckIconExtract();
     TestNativePageUi();
+    if (RunMarkdownOpenccTests() != 0) return 1;
     std::cout << "lume-v2-tests passed\n";
     return 0;
 }

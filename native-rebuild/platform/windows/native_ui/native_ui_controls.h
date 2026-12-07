@@ -10,6 +10,7 @@
 #include <wincodec.h>
 #include <wrl/client.h>
 
+#include <atomic>
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
@@ -161,6 +162,7 @@ private:
     bool CreateFallbackHwndTarget(HWND hwnd, unsigned widthPx, unsigned heightPx, float dpi);
     void EnqueueRemoteImage(const std::wstring& url);
     void ImageWorkerLoop();
+    void StopNetworkWorker();
     Microsoft::WRL::ComPtr<ID2D1Bitmap> DecodeBitmapFromFile(const std::wstring& path);
     Microsoft::WRL::ComPtr<ID2D1Bitmap> DecodeBitmapFromBytes(const std::uint8_t* data, std::size_t size);
     Microsoft::WRL::ComPtr<ID2D1Bitmap> DecodeBitmapFromDataUri(std::wstring_view dataUri);
@@ -197,20 +199,26 @@ private:
     };
     std::list<std::wstring> bitmapLru_;
     std::unordered_map<std::wstring, BitmapEntry> bitmaps_;
-    std::unordered_set<std::wstring> failedImages_;
+    std::unordered_map<std::wstring, std::uint64_t> failedImages_;
     std::unordered_map<std::string, QrMatrix> qrCache_;
 
-    struct DownloadedImage {
+    struct DecodedImage {
         std::wstring key;
-        std::vector<std::uint8_t> bytes;
+        unsigned width = 0;
+        unsigned height = 0;
+        std::vector<std::uint8_t> bgraPixels;
     };
     std::mutex netMutex_;
+    std::mutex handleMutex_;
+    void* activeSession_ = nullptr;
+    void* activeRequest_ = nullptr;
     std::condition_variable netCv_;
     std::deque<std::wstring> pendingUrls_;
     std::unordered_set<std::wstring> queuedUrls_;
-    std::vector<DownloadedImage> completedImages_;
+    std::vector<DecodedImage> completedImages_;
+    std::size_t completedBytes_ = 0;
     std::thread netWorker_;
-    bool stopNetWorker_ = false;
+    std::atomic<bool> stopNetWorker_{false};
 };
 
 }  // namespace lume::platform::windows::native_ui
