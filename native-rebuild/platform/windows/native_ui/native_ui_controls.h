@@ -209,9 +209,7 @@ private:
         std::vector<std::uint8_t> bgraPixels;
     };
     std::mutex netMutex_;
-    std::mutex handleMutex_;
-    void* activeSession_ = nullptr;
-    void* activeRequest_ = nullptr;
+    HANDLE stopEvent_ = nullptr;
     std::condition_variable netCv_;
     std::deque<std::wstring> pendingUrls_;
     std::unordered_set<std::wstring> queuedUrls_;

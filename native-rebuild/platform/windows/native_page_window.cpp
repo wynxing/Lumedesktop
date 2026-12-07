@@ -206,6 +206,8 @@ struct NativePageWindow::State final : std::enable_shared_from_this<State> {
     std::vector<ImageItem> images;
     std::vector<QrItem> qrCodes;
     std::wstring imeComposition;
+    std::wstring lastImeCommitText;
+    ULONGLONG lastImeCommitTick = 0;
 
     float EffectiveDpi() const noexcept {
         if (verificationRasterDpi) return static_cast<float>(verificationRasterDpi);
@@ -1380,6 +1382,8 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
                     std::wstring committed(static_cast<std::size_t>(bytes) / sizeof(wchar_t), L'\0');
                     ImmGetCompositionStringW(himc, GCS_RESULTSTR, committed.data(), static_cast<DWORD>(bytes));
                     state->AppendCommittedText(committed);
+                    state->lastImeCommitText = std::move(committed);
+                    state->lastImeCommitTick = GetTickCount64();
                 }
                 ImmReleaseContext(hwnd, himc);
             }
@@ -1409,14 +1413,22 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
         state->imeComposition.clear();
         state->MarkDirtyAndRedraw();
         break;
-    case WM_IME_CHAR:
+    case WM_IME_CHAR: {
         state->imeComposition.clear();
-        state->HandleChar(static_cast<wchar_t>(wparam));
+        const wchar_t ch = static_cast<wchar_t>(wparam);
+        const bool recentIme = (GetTickCount64() - state->lastImeCommitTick < 100) &&
+            state->lastImeCommitText.find(ch) != std::wstring::npos;
+        if (!recentIme) state->HandleChar(ch);
         return 0;
-    case WM_CHAR:
+    }
+    case WM_CHAR: {
         state->imeComposition.clear();
-        state->HandleChar(static_cast<wchar_t>(wparam));
+        const wchar_t ch = static_cast<wchar_t>(wparam);
+        const bool recentIme = (GetTickCount64() - state->lastImeCommitTick < 50) &&
+            !state->lastImeCommitText.empty() && state->lastImeCommitText.find(ch) != std::wstring::npos;
+        if (!recentIme) state->HandleChar(ch);
         return 0;
+    }
     case kImageReadyMessage:
         if (state->surface.DrainCompletedDownloads()) state->MarkDirtyAndRedraw();
         return 0;

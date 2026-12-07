@@ -137,6 +137,10 @@ void UiInteractionState::ClearPointerStates() {
 NativeSurface::~NativeSurface() {
     SetNotifyTarget(nullptr, 0);
     StopNetworkWorker();
+    if (stopEvent_) {
+        CloseHandle(stopEvent_);
+        stopEvent_ = nullptr;
+    }
     DiscardDeviceResources();
     wic_.Reset();
     dwrite_.Reset();
@@ -152,17 +156,7 @@ void NativeSurface::StopNetworkWorker() {
         completedImages_.clear();
         completedBytes_ = 0;
     }
-    {
-        std::lock_guard lock(handleMutex_);
-        if (activeRequest_) {
-            WinHttpCloseHandle(static_cast<HINTERNET>(activeRequest_));
-            activeRequest_ = nullptr;
-        }
-        if (activeSession_) {
-            WinHttpCloseHandle(static_cast<HINTERNET>(activeSession_));
-            activeSession_ = nullptr;
-        }
-    }
+    if (stopEvent_) SetEvent(stopEvent_);
     netCv_.notify_all();
     if (netWorker_.joinable()) netWorker_.join();
 }
@@ -426,8 +420,46 @@ bool IsHttpUrl(std::wstring_view value) noexcept {
     return value.rfind(L"https://", 0) == 0 || value.rfind(L"http://", 0) == 0;
 }
 
+struct WinHttpAsyncContext {
+    HANDLE doneEvent = nullptr;
+    HANDLE closedEvent = nullptr;
+    std::atomic<bool> failed{false};
+    std::atomic<DWORD> bytesValue{0};
+};
+
+void CALLBACK WinHttpAsyncCallback(HINTERNET, DWORD_PTR contextValue, DWORD status,
+    LPVOID statusInfo, DWORD statusInfoLength) {
+    auto* ctx = reinterpret_cast<WinHttpAsyncContext*>(contextValue);
+    if (!ctx) return;
+    switch (status) {
+    case WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE:
+    case WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE:
+        if (ctx->doneEvent) SetEvent(ctx->doneEvent);
+        break;
+    case WINHTTP_CALLBACK_STATUS_DATA_AVAILABLE:
+        if (statusInfo && statusInfoLength >= sizeof(DWORD)) {
+            ctx->bytesValue.store(*static_cast<const DWORD*>(statusInfo));
+        }
+        if (ctx->doneEvent) SetEvent(ctx->doneEvent);
+        break;
+    case WINHTTP_CALLBACK_STATUS_READ_COMPLETE:
+        ctx->bytesValue.store(statusInfoLength);
+        if (ctx->doneEvent) SetEvent(ctx->doneEvent);
+        break;
+    case WINHTTP_CALLBACK_STATUS_REQUEST_ERROR:
+        ctx->failed.store(true);
+        if (ctx->doneEvent) SetEvent(ctx->doneEvent);
+        break;
+    case WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING:
+        if (ctx->closedEvent) SetEvent(ctx->closedEvent);
+        break;
+    default:
+        break;
+    }
+}
+
 std::vector<std::uint8_t> FetchImageBytesHttp(const std::wstring& url,
-    std::mutex& handleMutex, void*& activeSession, void*& activeRequest, const std::atomic<bool>& stopFlag) {
+    HANDLE stopEvent, const std::atomic<bool>& stopFlag) {
     constexpr std::size_t kMaxImageBytes = 4 * 1024 * 1024;
     if (url.empty() || url.size() > 2048 || stopFlag.load()) return {};
 
@@ -450,37 +482,35 @@ std::vector<std::uint8_t> FetchImageBytesHttp(const std::wstring& url,
     std::wstring reqPath = path[0] ? std::wstring(path) : std::wstring(L"/");
     reqPath += extra;
 
-    struct SafeHandles {
-        std::mutex& mtx;
-        void*& sharedSession;
-        void*& sharedReq;
+    WinHttpAsyncContext ctx{};
+    ctx.doneEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    ctx.closedEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (!ctx.doneEvent || !ctx.closedEvent) {
+        if (ctx.doneEvent) CloseHandle(ctx.doneEvent);
+        if (ctx.closedEvent) CloseHandle(ctx.closedEvent);
+        return {};
+    }
+
+    struct AsyncHandles {
+        WinHttpAsyncContext& ctx;
         HINTERNET session = nullptr;
         HINTERNET conn = nullptr;
         HINTERNET req = nullptr;
-        ~SafeHandles() {
-            std::lock_guard lock(mtx);
+        ~AsyncHandles() {
             if (req) {
-                if (sharedReq == req) sharedReq = nullptr;
-                else req = nullptr;
+                WinHttpCloseHandle(req);
+                WaitForSingleObject(ctx.closedEvent, 2000);
             }
-            if (session) {
-                if (sharedSession == session) sharedSession = nullptr;
-                else session = nullptr;
-            }
-            if (req) WinHttpCloseHandle(req);
             if (conn) WinHttpCloseHandle(conn);
             if (session) WinHttpCloseHandle(session);
+            CloseHandle(ctx.closedEvent);
+            CloseHandle(ctx.doneEvent);
         }
-    } handles{handleMutex, activeSession, activeRequest};
+    } handles{ctx};
 
     handles.session = WinHttpOpen(L"LumeNativeUi/1.1", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-        WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+        WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, WINHTTP_FLAG_ASYNC);
     if (!handles.session) return {};
-    {
-        std::lock_guard lock(handleMutex);
-        if (stopFlag) return {};
-        activeSession = handles.session;
-    }
     WinHttpSetTimeouts(handles.session, 4000, 4000, 4000, 6000);
 
     handles.conn = WinHttpConnect(handles.session, host, uc.nPort, 0);
@@ -490,19 +520,33 @@ std::vector<std::uint8_t> FetchImageBytesHttp(const std::wstring& url,
     handles.req = WinHttpOpenRequest(handles.conn, L"GET", reqPath.c_str(), nullptr,
         WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, flags);
     if (!handles.req) return {};
-    {
-        std::lock_guard lock(handleMutex);
-        if (stopFlag) return {};
-        activeRequest = handles.req;
+    if (WinHttpSetStatusCallback(handles.req, WinHttpAsyncCallback,
+        WINHTTP_CALLBACK_FLAG_ALL_COMPLETIONS | WINHTTP_CALLBACK_FLAG_HANDLES, 0) == WINHTTP_INVALID_STATUS_CALLBACK) {
+        return {};
     }
-
+    DWORD_PTR ctxPtr = reinterpret_cast<DWORD_PTR>(&ctx);
+    WinHttpSetOption(handles.req, WINHTTP_OPTION_CONTEXT_VALUE, &ctxPtr, sizeof(ctxPtr));
     DWORD redirectPolicy = WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS;
     WinHttpSetOption(handles.req, WINHTTP_OPTION_REDIRECT_POLICY, &redirectPolicy, sizeof(redirectPolicy));
 
-    if (!WinHttpSendRequest(handles.req, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
-        !WinHttpReceiveResponse(handles.req, nullptr)) {
+    const auto waitAsync = [&]() -> bool {
+        HANDLE waitHandles[2] = {stopEvent ? stopEvent : ctx.doneEvent, ctx.doneEvent};
+        const DWORD waitCount = stopEvent ? 2u : 1u;
+        const DWORD res = WaitForMultipleObjects(waitCount, waitHandles, FALSE, 6000);
+        if (stopEvent && res == WAIT_OBJECT_0) return false;
+        return res == (stopEvent ? WAIT_OBJECT_0 + 1 : WAIT_OBJECT_0) && !ctx.failed.load() && !stopFlag.load();
+    };
+
+    ResetEvent(ctx.doneEvent);
+    if (!WinHttpSendRequest(handles.req, WINHTTP_NO_ADDITIONAL_HEADERS, 0,
+        WINHTTP_NO_REQUEST_DATA, 0, 0, reinterpret_cast<DWORD_PTR>(&ctx)) || !waitAsync()) {
         return {};
     }
+    ResetEvent(ctx.doneEvent);
+    if (!WinHttpReceiveResponse(handles.req, nullptr) || !waitAsync()) {
+        return {};
+    }
+
     DWORD status = 0;
     DWORD statusLen = sizeof(status);
     if (!WinHttpQueryHeaders(handles.req, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
@@ -512,17 +556,22 @@ std::vector<std::uint8_t> FetchImageBytesHttp(const std::wstring& url,
     }
 
     std::vector<std::uint8_t> out;
+    std::vector<std::uint8_t> chunk;
     for (;;) {
-        if (stopFlag) return {};
-        DWORD avail = 0;
-        if (!WinHttpQueryDataAvailable(handles.req, &avail) || !avail) break;
+        if (stopFlag.load()) return {};
+        ResetEvent(ctx.doneEvent);
+        ctx.bytesValue.store(0);
+        if (!WinHttpQueryDataAvailable(handles.req, nullptr) || !waitAsync()) return {};
+        const DWORD avail = ctx.bytesValue.load();
+        if (!avail) break;
         if (out.size() + avail > kMaxImageBytes) return {};
-        const std::size_t prev = out.size();
-        out.resize(prev + avail);
-        DWORD read = 0;
-        if (!WinHttpReadData(handles.req, out.data() + prev, avail, &read)) return {};
-        out.resize(prev + read);
-        if (read == 0) break;
+        chunk.resize(avail);
+        ResetEvent(ctx.doneEvent);
+        ctx.bytesValue.store(0);
+        if (!WinHttpReadData(handles.req, chunk.data(), avail, nullptr) || !waitAsync()) return {};
+        const DWORD read = ctx.bytesValue.load();
+        if (!read) break;
+        out.insert(out.end(), chunk.begin(), chunk.begin() + static_cast<std::ptrdiff_t>(read));
     }
     return out;
 }
@@ -645,7 +694,7 @@ void NativeSurface::ImageWorkerLoop() {
             url = std::move(pendingUrls_.front());
             pendingUrls_.pop_front();
         }
-        auto bytes = FetchImageBytesHttp(url, handleMutex_, activeSession_, activeRequest_, stopNetWorker_);
+        auto bytes = FetchImageBytesHttp(url, stopEvent_, stopNetWorker_);
         DecodedImage result;
         result.key = url;
         if (!bytes.empty() && workerWic && !stopNetWorker_) {
@@ -680,6 +729,7 @@ void NativeSurface::ImageWorkerLoop() {
 void NativeSurface::EnqueueRemoteImage(const std::wstring& url) {
     std::lock_guard lock(netMutex_);
     if (stopNetWorker_ || queuedUrls_.count(url) || pendingUrls_.size() >= 64) return;
+    if (!stopEvent_) stopEvent_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     queuedUrls_.insert(url);
     pendingUrls_.push_back(url);
     if (!netWorker_.joinable()) {
