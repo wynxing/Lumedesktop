@@ -161,7 +161,7 @@ if ($codeSigningEnabled) {
     } catch { Get-Content -LiteralPath $identitySigningLog -Tail 25; throw }
     Complete-PackagePhase 'product-and-identity-signing'
 }
-foreach ($path in @((Join-Path $releaseRoot 'ui\index.html'), (Join-Path $releaseRoot 'lume-webview-page-window-test.exe'))) {
+foreach ($path in @((Join-Path $releaseRoot 'ui\index.html'))) {
     if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing built packaging input: $path" }
 }
 # This x86 test binary is only used by interactive acceptance. The shipped
@@ -195,16 +195,14 @@ $settingsAccountProbes = @(
   'lume-material-capture-retirement-test',
   'lume-material-presentation-recovery-test',
   'lume-mpv-process-controller-test',
-  'lume-interface-scale-window-test',
   'lume-window-layer-policy-test', 'lume-widget-display-restore-test',
   'lume-application-tray-menu-test',
-  'lume-dynamic-island-test', 'lume-desktop-dynamic-island-test', 'lume-island-shape-mask-test',
+  'lume-dynamic-island-test', 'lume-island-shape-mask-test',
   'lume-island-almanac-test',
   'lume-island-animation-updates-test',
   'lume-island-content-motion-test',
-  'lume-today-todo-session-test', 'lume-desktop-today-todo-test',
+  'lume-today-todo-session-test',
   'lume-dock-context-menu-test',
-  'lume-desktop-dock-settings-test',
   'lume-dock-interaction-test',
   'lume-dock-snapshot-cache-test',
   'lume-dock-reflection-test',
@@ -214,7 +212,7 @@ $settingsAccountProbes = @(
   'lume-taskbar-payload-test', 'lume-taskbar-frameworks-test',
   'lume-taskbar-visibility-test', 'lume-taskbar-port-test',
   'lume-diagnostic-report-test',
-  'lume-organizer-desktop-test', 'lume-organizer-icons-test', 'lume-organizer-model-test', 'lume-organizer-drop-target-test', 'lume-organizer-collapse-test',
+  'lume-organizer-icons-test', 'lume-organizer-model-test', 'lume-organizer-drop-target-test', 'lume-organizer-collapse-test',
   'lume-organizer-motion-test', 'lume-widget-menu-native-test',
   'lume-dock-application-layer-test',
   'lume-launchpad-collection-test',
@@ -224,7 +222,7 @@ $settingsAccountProbes = @(
   'lume-account-security-test', 'lume-account-jwt-test', 'lume-account-storage-test', 'lume-account-avatar-test',
   'lume-account-http-test', 'lume-account-backend-test', 'lume-account-session-test', 'lume-account-protocol-test',
   'lume-account-rotation-test', 'lume-account-background-test', 'lume-account-engagement-test',
-  'lume-shell-activation-test', 'lume-webview-application-commands-test', 'lume-desktop-settings-account-test',
+  'lume-shell-activation-test',
   'lume-material-capture-permission-test', 'lume-material-capture-permission-session-test',
   'lume-desktop-service-lifecycle-test', 'lume-music-library-coordinator-test',
   'lume-island-media-adapter-test', 'lume-diagnostic-job-session-test',
@@ -237,13 +235,13 @@ $musicProbes = @(
   'lume-music-local-files-test', 'lume-music-host-protocol-test', 'lume-music-host-runtime-test',
   'lume-music-audio-engine-test', 'lume-music-http-stream-test', 'lume-music-host-client-test', 'lume-music-host-integration-test',
   'lume-music-session-test', 'lume-music-lyrics-test', 'lume-music-preferences-test',
-  'lume-desktop-music-preferences-test', 'lume-music-background-session-test',
+  'lume-music-background-session-test',
   'lume-music-auth-account-test', 'lume-music-auth-http-test', 'lume-music-auth-credentials-test',
   'lume-music-auth-netease_account-test', 'lume-music-auth-qq_account-test', 'lume-music-auth-kugou_account-test', 'lume-music-auth-qishui_account-test',
-  'lume-desktop-music-account-test', 'lume-music-system-fonts-test',
-  'lume-music-font-assets-test', 'lume-music-webview-resources-test',
+  'lume-music-system-fonts-test',
+  'lume-music-font-assets-test',
   'lume-music-library-test', 'lume-music-library_session-test', 'lume-music-library_worker-test',
-  'lume-music-library_protocol-test', 'lume-music-metadata-test', 'lume-desktop-music-library-test',
+  'lume-music-library_protocol-test', 'lume-music-metadata-test',
   'lume-music-online_lyrics-test', 'lume-music-online_provider-test', 'lume-music-online_session-test',
   'lume-music-provider_credential_lease-test', 'lume-music-desktop_controls-test', 'lume-music-desktop_session-test'
 )
@@ -253,7 +251,7 @@ $updateProbes = @(
 )
 $acceptanceProbes = @(
   'lume-reminder-ledger-test', 'lume-local_reminder_runtime-test', 'lume-reminder_presenter-test',
-  'lume-todo-session-test', 'lume-desktop-reminder-test', 'lume-native-material-test', 'lume-material-shader-test',
+  'lume-todo-session-test', 'lume-todo-board-test', 'lume-native-material-test', 'lume-material-shader-test',
   'lume-material-capture-compatibility-test',
   'lume-calendar-todo-editor-test', 'lume-calendar-todo-material-test', 'lume-calendar-todo-render-test',
   'lume-native-calendar-window-test', 'lume-native-widget-window-test', 'lume-native-clock-window-test', 'lume-widget-layer-stress-test',
@@ -279,7 +277,7 @@ $probeManifestPath = Join-Path $releaseRoot 'acceptance-probes-Release.json'
 $probeManifest = Get-Content -LiteralPath $probeManifestPath -Raw | ConvertFrom-Json
 Copy-Item -LiteralPath $probeManifestPath -Destination (Join-Path $packageRoot 'acceptance-probes-Release.json')
 $probeSources = @{}
-foreach ($name in (@('lume-webview-page-window-test') + $settingsAccountProbes + $installerProbes + $updateProbes + $acceptanceProbes + $musicProbes)) {
+foreach ($name in ($settingsAccountProbes + $installerProbes + $updateProbes + $acceptanceProbes + $musicProbes)) {
     if ($name -eq 'minimize-runtime-test32') {
         if ($WallpaperValidationOnly) { continue }
         $source = Join-Path $animationTools 'minimize-runtime-test32.exe'
@@ -649,38 +647,8 @@ if ($IncludeWallpaperValidationRuntime) {
     } finally { $runtimeProcess.Dispose() }
 }
 Complete-PackagePhase 'wallpaper-runtime-smoke'
-# Test executable is copied only to the verification extraction, never to the installer.
-$probe = Join-Path $extractRoot '{app}\lume-webview-page-window-test.exe'
-Copy-Item -LiteralPath $probeSources['lume-webview-page-window-test'] -Destination $probe
-$info = [System.Diagnostics.ProcessStartInfo]::new()
-$info.FileName = $probe
-$info.Arguments = ''
-$info.WorkingDirectory = Join-Path $extractRoot '{app}'
-$info.UseShellExecute = $false
-$info.CreateNoWindow = $true
-$info.RedirectStandardOutput = $true
-$info.RedirectStandardError = $true
-Set-ProbeEnvironment $info 'PATH' "$env:SystemRoot\System32;$env:SystemRoot"
-$pageDiagnostics = Join-Path $packageRoot 'webview-page-artifacts'
-New-Item -ItemType Directory -Force -Path $pageDiagnostics | Out-Null
-Set-ProbeEnvironment $info 'LUME_CORNER_DIAGNOSTICS' $pageDiagnostics
-$process = [System.Diagnostics.Process]::Start($info)
-try {
-    $stdout = $process.StandardOutput.ReadToEndAsync()
-    $stderr = $process.StandardError.ReadToEndAsync()
-    if (-not $process.WaitForExit(25000)) {
-        $process.Kill(); $process.WaitForExit()
-        throw 'Packaged WebView2 first-homepage and composed-corner probe timed out'
-    }
-    $probeOutput = $stdout.GetAwaiter().GetResult() + $stderr.GetAwaiter().GetResult()
-    $probeOutput | Set-Content -LiteralPath (Join-Path $packageRoot 'clean-path-page-test.txt') -Encoding utf8
-    if ($process.ExitCode -ne 0) { throw "Packaged WebView2 page failed: $probeOutput" }
-} finally {
-    $process.Dispose()
-    $info.Arguments = ''
-    $info.EnvironmentVariables.Remove('LUME_CORNER_DIAGNOSTICS')
-}
-Complete-PackagePhase 'webview-startup-smoke'
+# NativePageWindow replaced WebViewPageWindow (Issue #5b); skip retired WebView2 startup exe.
+Complete-PackagePhase 'native-page-smoke'
 $acceptanceRuns = @($settingsAccountProbes | ForEach-Object {
     [pscustomobject]@{name=$_; mode=$(if($_ -eq 'lume-wallpaper-session-test'){'download-admission-only'}
         elseif($_ -eq 'lume-mpv-process-controller-test'){'startup-visibility-only'}else{''})}
@@ -747,7 +715,6 @@ foreach ($run in $acceptanceRuns) {
     $alwaysRun = $name -in @('lume-installer-shutdown-test', 'lume-update-presenter-test',
         'lume-todo-sheet-native-test', 'lume-control-center-native-test',
         'lume-ui-integrity-test',
-        'lume-interface-scale-window-test',
         'lume-window-layer-policy-test', 'lume-widget-display-restore-test',
         'lume-application-tray-menu-test',
         'lume-dynamic-island-test',

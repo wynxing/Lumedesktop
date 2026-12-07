@@ -2,16 +2,27 @@
 #include "core/music/music_host_protocol.h"
 #include "core/music/music_model.h"
 #include "core/settings/json_settings_codec.h"
+#include "core/ui/account_page_protocol.h"
+#include "core/ui/application_settings_page_protocol.h"
+#include "core/ui/music_library_protocol.h"
+#include "core/ui/music_page_protocol.h"
+#include "core/ui/wallpaper_page_protocol.h"
 #include "core/window/screen_fit.h"
 #include "platform/windows/music_online_provider.h"
 #include "platform/windows/music_provider_http.h"
+#include "platform/windows/native_page_window.h"
+#include "platform/windows/native_ui/native_page_model.h"
+#include "platform/windows/native_ui/native_ui_controls.h"
+#include "platform/windows/native_ui/qr_encode.h"
 #include "core/music/music_online_lyrics.h"
 
 #include "platform/windows/music_host_client.h"
 #include "platform/windows/organizer/organizer_icon_client.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdlib>
 #include <iostream>
 #include <memory>
@@ -313,6 +324,276 @@ void TestStuckIconExtract() {
     VerifyStuckIconExtract(true);
     VerifyBoundedIconWorkers();
 }
+
+std::string DecodeQrBytePayload(const lume::platform::windows::native_ui::QrMatrix& qr) {
+    const int size = qr.size;
+    if (size < 21 || ((size - 17) % 4) != 0) return {};
+    const int version = (size - 17) / 4;
+
+    std::uint32_t fmt1 = 0;
+    for (int i = 0; i <= 5; ++i) fmt1 = (fmt1 << 1) | (qr.At(8, i) ? 1u : 0u);
+    fmt1 = (fmt1 << 1) | (qr.At(8, 7) ? 1u : 0u);
+    fmt1 = (fmt1 << 1) | (qr.At(8, 8) ? 1u : 0u);
+    fmt1 = (fmt1 << 1) | (qr.At(7, 8) ? 1u : 0u);
+    for (int i = 9; i < 15; ++i) fmt1 = (fmt1 << 1) | (qr.At(14 - i, 8) ? 1u : 0u);
+
+    std::uint32_t fmt2 = 0;
+    for (int i = 0; i < 7; ++i) fmt2 = (fmt2 << 1) | (qr.At(size - 1 - i, 8) ? 1u : 0u);
+    for (int i = 7; i < 15; ++i) fmt2 = (fmt2 << 1) | (qr.At(8, size - 15 + i) ? 1u : 0u);
+    if (fmt1 != fmt2) return {};
+
+    const std::uint32_t rawFmt = fmt1 ^ 0x5412u;
+    const std::uint32_t fmtData = (rawFmt >> 10) & 31u;
+    if ((fmtData >> 3) != 0u) return {};  // EC level M == 00
+    int bch = static_cast<int>(fmtData);
+    for (int i = 0; i < 10; ++i) bch = (bch << 1) ^ ((bch >> 9) * 0x537);
+    const std::uint32_t expectFmt = (fmtData << 10) | static_cast<std::uint32_t>(bch);
+    if (rawFmt != expectFmt) return {};
+    const int mask = static_cast<int>(fmtData & 7u);
+
+    std::vector<bool> isFunc(static_cast<std::size_t>(size) * static_cast<std::size_t>(size), false);
+    const auto mark = [&](int r, int c) {
+        if (r >= 0 && c >= 0 && r < size && c < size) {
+            isFunc[static_cast<std::size_t>(r) * static_cast<std::size_t>(size) + static_cast<std::size_t>(c)] = true;
+        }
+    };
+    for (int r = 0; r < 9; ++r) for (int c = 0; c < 9; ++c) mark(r, c);
+    for (int r = 0; r < 9; ++r) for (int c = size - 8; c < size; ++c) mark(r, c);
+    for (int r = size - 8; r < size; ++r) for (int c = 0; c < 9; ++c) mark(r, c);
+    for (int i = 0; i < size; ++i) { mark(6, i); mark(i, 6); }
+    if (version >= 7) {
+        for (int i = 0; i < 18; ++i) {
+            mark(size - 11 + i % 3, i / 3);
+            mark(i / 3, size - 11 + i % 3);
+        }
+    }
+    if (version >= 2) {
+        const int numAlign = version / 7 + 2;
+        const int step = ((size - 13) / (numAlign - 1) + 1) & ~1;
+        std::vector<int> pos{6};
+        for (int p = size - 7; static_cast<int>(pos.size()) < numAlign; p -= step) pos.push_back(p);
+        std::reverse(pos.begin() + 1, pos.end());
+        for (std::size_t i = 0; i < pos.size(); ++i) {
+            for (std::size_t j = 0; j < pos.size(); ++j) {
+                if ((i == 0 && j == 0) || (i == 0 && j == pos.size() - 1) || (i == pos.size() - 1 && j == 0)) continue;
+                for (int dy = -2; dy <= 2; ++dy) for (int dx = -2; dx <= 2; ++dx) mark(pos[i] + dy, pos[j] + dx);
+            }
+        }
+    }
+
+    std::vector<int> bits;
+    for (int right = size - 1; right >= 1; right -= 2) {
+        if (right == 6) right = 5;
+        for (int vert = 0; vert < size; ++vert) {
+            for (int j = 0; j < 2; ++j) {
+                const int col = right - j;
+                const int row = (((right + 1) & 2) == 0) ? (size - 1 - vert) : vert;
+                if (!isFunc[static_cast<std::size_t>(row) * static_cast<std::size_t>(size) + static_cast<std::size_t>(col)]) {
+                    bool maskFlip = false;
+                    switch (mask) {
+                    case 0: maskFlip = ((row + col) % 2) == 0; break;
+                    case 1: maskFlip = (row % 2) == 0; break;
+                    case 2: maskFlip = (col % 3) == 0; break;
+                    case 3: maskFlip = ((row + col) % 3) == 0; break;
+                    case 4: maskFlip = ((row / 2 + col / 3) % 2) == 0; break;
+                    case 5: maskFlip = ((row * col) % 2 + (row * col) % 3) == 0; break;
+                    case 6: maskFlip = (((row * col) % 2 + (row * col) % 3) % 2) == 0; break;
+                    case 7: maskFlip = (((row + col) % 2 + (row * col) % 3) % 2) == 0; break;
+                    }
+                    bits.push_back((qr.At(row, col) ? 1 : 0) ^ (maskFlip ? 1 : 0));
+                }
+            }
+        }
+    }
+    struct BlockSpec {
+        int version;
+        int totalCodewords;
+        int g1Blocks;
+        int g1Data;
+        int g2Blocks;
+        int g2Data;
+    };
+    static constexpr BlockSpec kSpecs[] = {
+        {1, 26, 1, 16, 0, 0},
+        {2, 44, 1, 28, 0, 0},
+        {3, 70, 1, 44, 0, 0},
+        {4, 100, 2, 32, 0, 0},
+        {5, 134, 2, 43, 0, 0},
+        {6, 172, 4, 27, 0, 0},
+        {7, 196, 4, 31, 0, 0},
+        {8, 242, 2, 38, 2, 39},
+        {9, 292, 3, 36, 2, 37},
+        {10, 346, 4, 43, 1, 44},
+        {11, 404, 1, 50, 4, 51},
+        {12, 466, 6, 36, 2, 37},
+    };
+    const BlockSpec* spec = nullptr;
+    for (const auto& candidate : kSpecs) {
+        if (candidate.version == version) spec = &candidate;
+    }
+    if (!spec || static_cast<int>(bits.size()) < spec->totalCodewords * 8) return {};
+
+    std::vector<std::uint8_t> codewords(static_cast<std::size_t>(spec->totalCodewords));
+    for (int i = 0; i < spec->totalCodewords; ++i) {
+        int value = 0;
+        for (int k = 0; k < 8; ++k) value = (value << 1) | bits[static_cast<std::size_t>(i * 8 + k)];
+        codewords[static_cast<std::size_t>(i)] = static_cast<std::uint8_t>(value);
+    }
+    const int numBlocks = spec->g1Blocks + spec->g2Blocks;
+    const int maxDataLen = std::max(spec->g1Data, spec->g2Data);
+    std::vector<std::vector<std::uint8_t>> blocks(static_cast<std::size_t>(numBlocks));
+    int codewordIndex = 0;
+    for (int i = 0; i < maxDataLen; ++i) {
+        for (int b = 0; b < numBlocks; ++b) {
+            const int dataLen = b < spec->g1Blocks ? spec->g1Data : spec->g2Data;
+            if (i < dataLen) {
+                blocks[static_cast<std::size_t>(b)].push_back(codewords[static_cast<std::size_t>(codewordIndex++)]);
+            }
+        }
+    }
+    std::vector<int> dataBits;
+    const int dataCodewords = spec->g1Blocks * spec->g1Data + spec->g2Blocks * spec->g2Data;
+    dataBits.reserve(static_cast<std::size_t>(dataCodewords) * 8u);
+    for (const auto& block : blocks) {
+        for (std::uint8_t byte : block) {
+            for (int k = 7; k >= 0; --k) dataBits.push_back((byte >> k) & 1);
+        }
+    }
+    const auto readBits = [&](std::size_t& cursor, int count) -> int {
+        if (cursor + static_cast<std::size_t>(count) > dataBits.size()) return -1;
+        int val = 0;
+        for (int i = 0; i < count; ++i) val = (val << 1) | dataBits[cursor++];
+        return val;
+    };
+    std::size_t cursor = 0;
+    if (readBits(cursor, 4) != 4) return {};
+    const int lenBits = version >= 10 ? 16 : 8;
+    const int byteLen = readBits(cursor, lenBits);
+    if (byteLen <= 0 || byteLen > dataCodewords) return {};
+    std::string decoded;
+    decoded.reserve(static_cast<std::size_t>(byteLen));
+    for (int i = 0; i < byteLen; ++i) {
+        const int b = readBits(cursor, 8);
+        if (b < 0) return {};
+        decoded.push_back(static_cast<char>(b));
+    }
+    return decoded;
+}
+
+void TestNativePageUi() {
+    using namespace lume::platform::windows::native_ui;
+
+    const auto emptyRange = ComputeVirtualGridRange(0, 4, 190.f, 14.f, 0.f, 500.f);
+    Expect(emptyRange.firstIndex == 0 && emptyRange.endIndex == 0 && emptyRange.totalHeight == 0.f,
+           "empty virtual grid produces zero range");
+
+    const auto range = ComputeVirtualGridRange(100, 4, 190.f, 14.f, 408.f, 420.f, 1);
+    Expect(range.firstIndex == 4 && range.endIndex <= 28 && range.totalHeight > 4000.f,
+           "virtual grid culls rows outside scrolled viewport");
+
+    const auto darkPal = MakeThemePalette(true);
+    const auto lightPal = MakeThemePalette(false);
+    Expect(darkPal.dark && !lightPal.dark && darkPal.backdropTint.r < lightPal.backdropTint.r,
+           "theme palette contrasts dark and light Mica tints");
+
+    UiInteractionState ui;
+    bool clicked = false;
+    float slidValue = -1.f;
+    std::vector<UiControl> ctrls;
+    UiControl btn{"btn.1", ControlKind::Button, {10.f, 10.f, 100.f, 30.f}, L"Go"};
+    btn.onClick = [&] { clicked = true; };
+    ctrls.push_back(std::move(btn));
+
+    UiControl sld{"sld.1", ControlKind::Slider, {10.f, 60.f, 200.f, 20.f}};
+    sld.minVal = 50.f;
+    sld.maxVal = 75.f;
+    sld.onSlide = [&](float v) { slidValue = v; };
+    ctrls.push_back(std::move(sld));
+
+    Expect(ui.OnMouseMove(ctrls, 20.f, 20.f) && ui.hoverId == "btn.1", "hover tracks button");
+    Expect(ui.OnMouseDown(ctrls, 20.f, 20.f) && ui.OnMouseUp(ctrls, 20.f, 20.f) && clicked,
+           "button fires onClick inside hit bounds");
+    Expect(ui.OnMouseDown(ctrls, 110.f, 70.f) && std::abs(slidValue - 62.5f) < 0.1f,
+           "slider maps midpoint to 62.5");
+    ui.OnMouseUp(ctrls, 110.f, 70.f);
+
+    NativePageModel model;
+    Expect(model.ApplyMessage(LR"({"version":1,"type":"app-settings-state","language":"en","uiTheme":"light-blue","interfaceScale":65,"balancedMode":true})"),
+           "app-settings-state updates model");
+    Expect(!model.IsDarkTheme() && model.appSettings.interfaceScale == 65 && model.Tr(L"中文", L"English") == L"English",
+           "model reflects light theme, scale, and localization");
+
+    Expect(model.ApplyMessage(LR"({"version":1,"type":"wallpaper-state","catalog":[{"id":"w1","title":"Cyber City","kind":"video"},{"id":"w2","title":"Ocean","kind":"image"}],"library":[{"id":"w1","title":"Cyber City","kind":"video"}],"likedIds":["w2"],"displays":[{"id":"1","name":"Main","primary":true,"state":"playing"}]})"),
+           "wallpaper-state merges library and catalog");
+    Expect(model.MergedWallpapers().size() == 2, "merged catalog deduplicates library item");
+    model.wallpaperFilter = WallpaperFilter::Liked;
+    Expect(model.MergedWallpapers().size() == 1 && model.MergedWallpapers()[0].id == "w2",
+           "liked filter selects w2");
+    model.wallpaperFilter = WallpaperFilter::All;
+    model.wallpaperSearch = L"cyber";
+    Expect(model.MergedWallpapers().size() == 1 && model.MergedWallpapers()[0].id == "w1",
+           "case-insensitive wallpaper search narrows results");
+
+    Expect(model.ApplyMessage(LR"({"version":1,"type":"navigate","page":"clock"})"), "navigate jumps to clock widget");
+    Expect(model.activePage == NavPage::Widgets && model.selectedWidgetId == "clock", "navigate updates active widget");
+    Expect(model.ApplyMessage(LR"({"version":1,"type":"clock-state","enabled":true,"running":true,"locked":false})"),
+           "clock-state updates widget status");
+    Expect(model.FindWidget("clock") && model.FindWidget("clock")->enabled && model.FindWidget("clock")->running,
+           "clock widget state matches message");
+
+    Expect(lume::ui::ParseApplicationSettingsPageJson(NativePageModel::BuildAppSettingsStringCommand("uiTheme", "dark-violet")).has_value(),
+           "app-settings command round-trips parser");
+    Expect(lume::ui::ParseAccountPageJson(NativePageModel::BuildAccountCommand("updateName", L"Alice")).has_value(),
+           "account command round-trips parser");
+    Expect(lume::ui::ParseMusicPageJson(NativePageModel::BuildMusicCommand("toggle")).has_value(),
+           "music toggle command round-trips parser");
+    Expect(lume::ui::ParseMusicLibraryCommand(NativePageModel::BuildMusicLibraryCommand("snapshot")).has_value(),
+           "music-library command round-trips parser");
+    Expect(lume::ui::ParseWallpaperPageJson(L"{\"version\":1,\"scope\":\"wallpaper\",\"action\":\"refresh\"}").has_value(),
+           "wallpaper command parser healthy");
+
+    const auto qrHello = EncodeQrMatrix("hello");
+    Expect(qrHello.has_value() && qrHello->size == 21 && DecodeQrBytePayload(*qrHello) == "hello",
+           "hello encodes as Version 1 (21x21) QR and decodes back cleanly");
+
+    const std::string neteaseUrl = "https://music.163.com/login?codekey=01234567-89ab-cdef-0123-456789abcdef";
+    const auto qrNetease = EncodeQrMatrix(neteaseUrl);
+    Expect(qrNetease.has_value() && qrNetease->size >= 29 && DecodeQrBytePayload(*qrNetease) == neteaseUrl,
+           "QR encoder generates decodable matrix for NetEase URLs");
+
+    const std::string kugouUrl = "https://h5.kugou.com/apps/loginQRCode/html/index.html?qrcode=abc1234567890xyz";
+    const auto qrKugou = EncodeQrMatrix(kugouUrl);
+    Expect(qrKugou.has_value() && qrKugou->size >= 33 && DecodeQrBytePayload(*qrKugou) == kugouUrl &&
+               !EncodeQrMatrix("").has_value(),
+           "QR encoder handles Kugou URLs (decode round-trip) and rejects empty input");
+
+    const std::string longUrl = "https://example.com/" + std::string(95, 'x');
+    const auto qrV7 = EncodeQrMatrix(longUrl);
+    Expect(qrV7.has_value() && qrV7->size == 45 && DecodeQrBytePayload(*qrV7) == longUrl,
+           "QR encoder handles V7 (45x45) with version bits and decodes back cleanly");
+
+    // The music-host test leaves this thread in the MTA. A UI window needs its
+    // own STA, so the verification run happens on a fresh thread.
+    int winResult = 1;
+    bool gotReady = false;
+    const auto started = std::chrono::steady_clock::now();
+    std::thread windowThread([&] {
+        lume::platform::windows::NativePageWindow pageWindow;
+        winResult = pageWindow.Run(GetModuleHandleW(nullptr),
+            [&](lume::ui::PageCommand cmd) -> std::wstring {
+                if (cmd == lume::ui::PageCommand::Ready) {
+                    gotReady = true;
+                    return LR"({"version":1,"type":"app-settings-state","uiTheme":"light-blue"})";
+                }
+                return {};
+            }, true);
+    });
+    windowThread.join();
+    const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - started).count();
+    Expect(winResult == 0 && gotReady && elapsedMs < 2000,
+           "NativePageWindow verification run emits Ready, paints first frame, and closes");
+}
 }  // namespace
 
 int RunMarkdownOpenccTests();
@@ -325,6 +606,7 @@ int main() {
     TestNativeMusicProviders();
     TestInProcessMusicHost();
     TestStuckIconExtract();
+    TestNativePageUi();
     if (RunMarkdownOpenccTests() != 0) return 1;
     std::cout << "lume-v2-tests passed\n";
     return 0;
