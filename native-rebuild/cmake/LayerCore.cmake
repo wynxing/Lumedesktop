@@ -61,7 +61,6 @@ add_library(lume-core STATIC
   core/widget/widget_registry.cpp
   core/widget/widget_service.cpp
   core/bridge/message_router.cpp
-  core/webview/webview_host.cpp
   core/wallpaper/wallpaper_service.cpp
   core/wallpaper/playback_preferences.cpp
   core/wallpaper/catalog.cpp
@@ -71,7 +70,6 @@ add_library(lume-core STATIC
   core/ui/zh_convert.cpp
   core/ui/page_bridge.cpp
   core/ui/page_lifecycle_protocol.cpp
-  core/ui/webview_lifecycle.cpp
   core/ui/wallpaper_page_protocol.cpp
   core/ui/original_window_layout.cpp
   core/clock/clock_controller.cpp

@@ -59,7 +59,6 @@ function Set-ProbeEnvironment {
     }
     $Info.EnvironmentVariables[$Name] = $Value
 }
-& (Join-Path $PSScriptRoot 'webview-runtime-packaging-test.ps1') -RepositoryRoot $repoRoot
 & (Join-Path $PSScriptRoot 'wallpaper-runtime-packaging-test.ps1') -RepositoryRoot $repoRoot
 & (Join-Path $PSScriptRoot 'notification-identity-packaging-test.ps1') -RepositoryRoot $repoRoot
 $releaseRoot = Join-Path $repoRoot 'build-artifacts\native-rebuild\release'
@@ -191,7 +190,6 @@ $musicOnlineNotices = [ordered]@{
 }
 $settingsAccountProbes = @(
   'lume-todo-sheet-native-test', 'lume-control-center-native-test',
-  'lume-ui-integrity-test',
   'lume-material-capture-retirement-test',
   'lume-material-presentation-recovery-test',
   'lume-mpv-process-controller-test',
@@ -305,7 +303,6 @@ foreach ($entry in (Get-Content -LiteralPath (Join-Path $packageRoot 'acceptance
 }
 New-Item -ItemType Directory -Force -Path $stage, $outputRoot, $extractRoot, (Split-Path $output -Parent) | Out-Null
 $products = @('LumeLauncher.exe', 'LumeShell.exe', 'LumeGlass.dll', 'LumeGlass.NOTICE',
-  'WebView2Loader.dll', 'WebView2-LICENSE.txt', 'WebView2-NOTICE.txt',
   'LumeMinimizeHost32.exe', 'LumeMinimizeHost64.exe', 'LumeMinimizeHook32.dll', 'LumeMinimizeHook64.dll',
   'LumeMinimize.NOTICE.md', 'LumeMinimize.SOURCES.md')
 foreach ($name in $products) {
@@ -351,34 +348,6 @@ if ($NotificationIdentityPackage) {
 } elseif (-not $WallpaperValidationOnly) {
     throw 'A user-ready notification installer requires -NotificationIdentityPackage <trusted signed MSIX>. Metadata-only output is limited to local validation mode.'
 }
-$webViewRuntimeManifestPath = Join-Path $repoRoot 'native-rebuild\packaging\webview2-runtime.json'
-$webViewRuntime = Get-Content -LiteralPath $webViewRuntimeManifestPath -Raw | ConvertFrom-Json
-if ($webViewRuntime.architecture -ne 'bootstrapper' -or
-    $webViewRuntime.installerFile -ne 'MicrosoftEdgeWebView2Setup.exe' -or
-    $webViewRuntime.url -notmatch '^https://go\.microsoft\.com/' -or
-    $webViewRuntime.sha256 -notmatch '^[A-F0-9]{64}$') {
-    throw 'Invalid WebView2 runtime provenance manifest'
-}
-$webViewRuntimeRoot = Join-Path $repoRoot 'build-artifacts\dependencies\webview2-runtime'
-$webViewRuntimeInstaller = Join-Path $webViewRuntimeRoot $webViewRuntime.installerFile
-if (-not (Test-Path -LiteralPath $webViewRuntimeInstaller -PathType Leaf)) {
-    New-Item -ItemType Directory -Force -Path $webViewRuntimeRoot | Out-Null
-    $download = $webViewRuntimeInstaller + '.download-' + [guid]::NewGuid().ToString('N')
-    try {
-        Invoke-WebRequest -Uri $webViewRuntime.url -OutFile $download -UseBasicParsing
-        $signature = Get-AuthenticodeSignature -FilePath $download
-        if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'CN=Microsoft Corporation') {
-            throw 'Downloaded WebView2 runtime installer is not signed by Microsoft Corporation'
-        }
-        Move-Item -LiteralPath $download -Destination $webViewRuntimeInstaller
-    } finally {
-        if (Test-Path -LiteralPath $download -PathType Leaf) { Remove-Item -LiteralPath $download -Force }
-    }
-}
-if ((Get-FileHash -LiteralPath $webViewRuntimeInstaller -Algorithm SHA256).Hash -ne $webViewRuntime.sha256) {
-    throw "Unexpected WebView2 runtime hash: $webViewRuntimeInstaller"
-}
-Copy-Item -LiteralPath $webViewRuntimeInstaller -Destination (Join-Path $stage $webViewRuntime.installerFile)
 $runtimeRoot = if ($WallpaperRuntimeRoot) {
     [IO.Path]::GetFullPath($WallpaperRuntimeRoot)
 } else {
@@ -454,13 +423,12 @@ foreach ($relative in $taskbarFiles) {
     New-Item -ItemType Directory -Force -Path (Split-Path $destination -Parent) | Out-Null
     Copy-Item -LiteralPath $builtFile -Destination $destination
 }
-# Use the build's UI manifest so packaging and Release share one resource policy.
+# Use the build's asset manifest so packaging and Release share one resource policy.
 $uiSource = Join-Path $repoRoot 'native-rebuild\ui'
-$uiInstallChecks = [Collections.Generic.List[string]]::new()
 foreach ($relative in Get-Content -LiteralPath (Join-Path $releaseRoot 'ui/payload-manifest.txt')) {
     if (-not $relative -or $relative -match '(^/|(^|/)\.\.(/|$)|:|\\)') { throw "Invalid UI manifest entry: $relative" }
     if ($relative -match '(^|/)(build-artifacts|test-results|playwright-report|coverage|\.cache|verification|evidence|tests|tools|node_modules)(/|$)') {
-        throw "Development artifact must not enter the installer or recovery UI: $relative"
+        throw "Development artifact must not enter the installer: $relative"
     }
     $sourceUi = Join-Path $uiSource $relative
     $builtUi = Join-Path $releaseRoot ('ui/' + $relative)
@@ -468,17 +436,7 @@ foreach ($relative in Get-Content -LiteralPath (Join-Path $releaseRoot 'ui/paylo
     $destination = Join-Path $stage ('ui/' + $relative)
     New-Item -ItemType Directory -Force -Path (Split-Path $destination -Parent) | Out-Null
     Copy-Item -LiteralPath $builtUi -Destination $destination
-    $recoveryDestination=Join-Path $stage ('ui-recovery/' + $relative)
-    New-Item -ItemType Directory -Force -Path (Split-Path $recoveryDestination -Parent) | Out-Null
-    Copy-Item -LiteralPath $builtUi -Destination $recoveryDestination
-    $expectedUiHash=(Get-FileHash -LiteralPath $builtUi -Algorithm SHA256).Hash.ToLowerInvariant()
-    $pascalRelative=$relative.Replace('/', '\').Replace("'", "''")
-    $uiInstallChecks.Add("  VerifyInstalledUiFile('ui\$pascalRelative', '$expectedUiHash');")
-    $uiInstallChecks.Add("  VerifyInstalledUiFile('ui-recovery\$pascalRelative', '$expectedUiHash');")
 }
-$uiIntegrityChecksFile=Join-Path $packageRoot 'ui-integrity-checks.iss'
-$uiInstallChecks | Set-Content -LiteralPath $uiIntegrityChecksFile -Encoding utf8
-'Lume UI integrity boundary' | Set-Content -LiteralPath (Join-Path $stage 'ui-integrity.stamp') -Encoding ascii
 Copy-Item -LiteralPath (Join-Path $repoRoot 'native-rebuild\platform\windows\widget_ui\LICENSE') -Destination (Join-Path $stage 'WidgetUI-LICENSE.txt')
 Copy-Item -LiteralPath (Join-Path $repoRoot 'native-rebuild\platform\windows\widget_ui\SOURCES.md') -Destination (Join-Path $stage 'WidgetUI-SOURCES.md')
 New-Item -ItemType Directory -Force -Path (Join-Path $stage 'licenses') | Out-Null
@@ -504,7 +462,7 @@ if ($notificationIdentityPackageHash) {
 if ($WallpaperValidationOnly) {
     Add-Content -LiteralPath (Join-Path $stage 'AcceptanceNotes.txt') -Value @"
 
-本包为音乐、设置、账号和壁纸本机验收模式。校验模式：$VerificationMode。每包重新检查完整解包、所有载荷哈希、播放器、WebView2 首屏/关闭、安装退出与真实磨砂和桌面层级；其他隔离回归可复用 24 小时内相同测试程序、运行依赖和环境的成功记录，具体执行/复用列表见打包记录 probe-results.json。Full 模式重新执行全部回归。
+本包为音乐、设置、账号和壁纸本机验收模式。校验模式：$VerificationMode。每包重新检查完整解包、所有载荷哈希、播放器、原生页面首屏/关闭、安装退出与真实磨砂和桌面层级；其他隔离回归可复用 24 小时内相同测试程序、运行依赖和环境的成功记录，具体执行/复用列表见打包记录 probe-results.json。Full 模式重新执行全部回归。
 依赖当前桌面焦点、鼠标位置或系统窗口时序的组件交互探针本轮未执行，不能据此判断全部组件验收通过。
 音乐采用固定 Folia 版本的网易云、QQ音乐、酷狗和汽水四个平台链路；原生界面/音频继续保留，协议运行时按需启动。运行时全部文件、生产依赖、来源和源码新鲜度已校验；真实账号登录、订阅歌曲、联网读写和播放仍待用户验收。
 新增本地库、元数据/封面、队列恢复、音量/静音、真实音频分析，以及默认隐藏的原生桌面音乐组件和系统媒体控制。
@@ -520,8 +478,8 @@ $shutdownHelper = Join-Path $releaseRoot 'LumeSetupShutdown.exe'
 Complete-PackagePhase 'stage-and-source-hashes'
 $notificationIdentityHashArgument = if ($notificationIdentityPackageHash) { $notificationIdentityPackageHash } else { '' }
 $isccArguments = @("/DSourceDir=$stage", "/DOutputDir=$outputRoot", "/DOutputBaseFilename=$([IO.Path]::GetFileNameWithoutExtension($outputName))",
-    "/DIconFile=$icon", "/DShutdownHelperFile=$shutdownHelper", "/DWebView2RuntimeInstallerFile=$webViewRuntimeInstaller",
-    "/DUiIntegrityChecksFile=$uiIntegrityChecksFile", "/DNotificationIdentityPackageSha256=$notificationIdentityHashArgument")
+    "/DIconFile=$icon", "/DShutdownHelperFile=$shutdownHelper",
+    "/DNotificationIdentityPackageSha256=$notificationIdentityHashArgument")
 # A build to try out is compressed in parallel blocks: a little larger, much
 # sooner. The other modes keep the single solid stream.
 if ($VerificationMode -eq 'Quick') { $isccArguments += '/DLumeParallelCompression=1' }
@@ -591,11 +549,10 @@ Get-FileHash -LiteralPath $shutdownHelper, $extractedShutdownHelper |
     ConvertTo-Json | Set-Content -LiteralPath (Join-Path $packageRoot 'installer-shutdown-helper-hashes.json') -Encoding utf8
 foreach ($file in Get-ChildItem -LiteralPath $stage -Recurse -File) {
     $relative = $file.FullName.Substring($stage.Length + 1)
-    $payloadRoot = if ($relative -eq 'MicrosoftEdgeWebView2Setup.exe') { '{tmp}' } else { '{app}' }
-    $payload = Join-Path $extractRoot "$payloadRoot\$relative"
+    $payload = Join-Path $extractRoot "{app}\$relative"
     if ((Get-FileHash -LiteralPath $file.FullName).Hash -ne (Get-FileHash -LiteralPath $payload).Hash) { throw "Payload mismatch: $relative" }
 }
-$applicationStageFiles = @(Get-ChildItem -LiteralPath $stage -Recurse -File | Where-Object { $_.Name -ne 'MicrosoftEdgeWebView2Setup.exe' })
+$applicationStageFiles = @(Get-ChildItem -LiteralPath $stage -Recurse -File)
 if (@(Get-ChildItem -LiteralPath (Join-Path $extractRoot '{app}') -Recurse -File).Count -ne $applicationStageFiles.Count) { throw 'Unexpected file in installer application payload' }
 Complete-PackagePhase 'all-payload-hashes'
 if ($codeSigningEnabled) {
@@ -681,7 +638,6 @@ $environment = [ordered]@{
     os = [Environment]::OSVersion.Version.ToString()
     user = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
     runtime = [Environment]::Version.ToString()
-    webview = (Get-ItemProperty 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}' -ErrorAction SilentlyContinue).pv
     graphics = @(Get-CimInstance Win32_VideoController -ErrorAction Stop | Select-Object Name, DriverVersion)
     fonts = @(foreach ($folder in @((Join-Path $env:SystemRoot 'Fonts'), (Join-Path $env:LOCALAPPDATA 'Microsoft\Windows\Fonts'))) {
         if (Test-Path -LiteralPath $folder) {
@@ -714,7 +670,6 @@ foreach ($run in $acceptanceRuns) {
     $cachePath = Join-Path $cacheRoot ($cacheKey + '.json')
     $alwaysRun = $name -in @('lume-installer-shutdown-test', 'lume-update-presenter-test',
         'lume-todo-sheet-native-test', 'lume-control-center-native-test',
-        'lume-ui-integrity-test',
         'lume-window-layer-policy-test', 'lume-widget-display-restore-test',
         'lume-application-tray-menu-test',
         'lume-dynamic-island-test',
@@ -743,7 +698,7 @@ foreach ($run in $acceptanceRuns) {
         # update probes test this very package and always run.
         $cacheKey = Get-PackageTextHash ($cacheKey + '|quick|' + $uiHash)
         $cachePath = Join-Path $cacheRoot ($cacheKey + '.json')
-        if ($name -notin $installerProbes -and $name -notin $updateProbes -and $name -ne 'lume-ui-integrity-test') {
+        if ($name -notin $installerProbes -and $name -notin $updateProbes) {
             $cached = Get-PackageCachedPass $cachePath $cacheKey (Join-Path $repoRoot 'build-artifacts')
         }
     } elseif ($VerificationMode -eq 'Incremental' -and $WallpaperValidationOnly -and -not $alwaysRun) {
@@ -864,7 +819,7 @@ $verificationLines = @(
     'probe-evidence=probe-results.json; reused records are previous identical-input successes, not fresh runs',
     'integrity=pass',
     'all-payload-hashes=pass',
-    'clean-path-webview-page-ready-and-close=pass',
+    'clean-path-native-page-ready-and-close=pass',
     'first-visible-homepage=pass; startup-ready-gate-and-first-composed-frame',
     'install-upgrade-uninstall-and-commercial-release-eligibility=pending',
     'defaultDir=D:\lume; existing install path reused',
@@ -875,7 +830,7 @@ $verificationLines = @(
     'clean-path-music-library-metadata-worker-protocol-and-persistence=pass'
     'clean-path-music-online-provider-lyrics-session-credential-lease=pass; fake-transports'
     'clean-path-music-desktop-controls-and-session=pass; offscreen-or-verification; no-widget-show-or-smtc-registration'
-    'clean-path-desktop-music-library-manager-close-reopen=pass; real-webview-fake-audio-verification'
+    'clean-path-desktop-music-library-manager-close-reopen=pass; native-page-verification'
     'music-online-provenance-and-license-payload-hashes=pass; licenses/music-online'
     'music-runtime=native-winhttp; node-runtime=removed'
     'music-background-legacy-conversion=not-run; historical-fixture-not-supplied'

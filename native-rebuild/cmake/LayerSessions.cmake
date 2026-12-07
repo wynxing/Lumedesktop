@@ -104,10 +104,9 @@ lume_enable_native_warnings(lume-weather-session)
 
 add_library(lume-notes-session STATIC apps/shell/notes_session.cpp platform/windows/notes/notes_widget_view.cpp
   platform/windows/notes/notes_page_window.cpp)
-target_include_directories(lume-notes-session SYSTEM PRIVATE "${LUME_WEBVIEW2_PACKAGE}/build/native/include")
 target_include_directories(lume-notes-session PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_definitions(lume-notes-session PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00 WINVER=0x0A00)
-target_link_libraries(lume-notes-session PUBLIC lume-widget-window lume-platform-windows PRIVATE lume-widget-material lume-window-surface dwmapi shell32 ole32)
+target_link_libraries(lume-notes-session PUBLIC lume-widget-window lume-platform-windows PRIVATE lume-page-window lume-widget-material lume-window-surface d2d1 dwrite dwmapi gdiplus imm32 shell32 ole32)
 lume_enable_native_warnings(lume-notes-session)
 
 add_library(lume-spectrum-session STATIC apps/shell/spectrum_session.cpp)

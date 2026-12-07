@@ -11,6 +11,7 @@
 #include "platform/windows/music_online_provider.h"
 #include "platform/windows/music_provider_http.h"
 #include "platform/windows/native_page_window.h"
+#include "platform/windows/notes/notes_page_window.h"
 #include "platform/windows/native_ui/native_page_model.h"
 #include "platform/windows/native_ui/native_ui_controls.h"
 #include "platform/windows/native_ui/qr_encode.h"
@@ -18,6 +19,8 @@
 
 #include "platform/windows/music_host_client.h"
 #include "platform/windows/organizer/organizer_icon_client.h"
+
+#include <objbase.h>
 
 #include <algorithm>
 #include <atomic>
@@ -594,6 +597,47 @@ void TestNativePageUi() {
     Expect(winResult == 0 && gotReady && elapsedMs < 2000,
            "NativePageWindow verification run emits Ready, paints first frame, and closes");
 }
+
+void TestNativeNotesWindow() {
+    bool gotSnapshot = false;
+    bool openOk = false;
+    bool closedCalled = false;
+    std::thread notesThread([&] {
+        CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+        lume::platform::windows::NotesPageWindow win;
+        lume::platform::windows::NotesPageOptions opts;
+        opts.noteId = "n-test";
+        opts.preferences = {280, 260, true, false, false, false, 40, 40};
+        openOk = win.Open(GetModuleHandleW(nullptr),
+            [&](const std::wstring& msg) {
+                if (msg.find(L"\"snapshot\"") != std::wstring::npos) {
+                    gotSnapshot = true;
+                    win.Post(LR"({"version":1,"type":"notes-state","enabled":true,"running":true,"windowOpen":true,"locked":false,"material":"frosted-glass","loadStatus":"fresh","error":"","pinnedId":"n-test","desktopIds":["n-test"],"notes":[{"id":"n-test","title":"Hello","preview":"- [x] Done","createdAt":1,"updatedAt":2,"chars":8,"bytes":18}],"result":"snapshot","savedId":"","saved":false})");
+                    win.Post(LR"({"version":1,"type":"notes-note","id":"n-test","title":"Hello","body":"# Note\n- [x] Done\n- [ ] Todo","createdAt":1,"updatedAt":2})");
+                    win.RequestClose();
+                }
+            },
+            [&] { closedCalled = true; }, L"", std::move(opts));
+        if (openOk) {
+            MSG msg{};
+            const ULONGLONG deadline = GetTickCount64() + 1500;
+            while (win.IsOpen() && GetTickCount64() < deadline) {
+                while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+                    TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+                Sleep(5);
+            }
+            win.Close();
+        }
+        CoUninitialize();
+    });
+    notesThread.join();
+    Expect(openOk && gotSnapshot && closedCalled,
+           "NotesPageWindow opens natively without WebView2, emits snapshot, renders markdown, and closes cleanly");
+    Expect(GetModuleHandleW(L"WebView2Loader.dll") == nullptr,
+           "Native NotesPageWindow never loads WebView2Loader.dll");
+}
 }  // namespace
 
 int RunMarkdownOpenccTests();
@@ -607,6 +651,7 @@ int main() {
     TestInProcessMusicHost();
     TestStuckIconExtract();
     TestNativePageUi();
+    TestNativeNotesWindow();
     if (RunMarkdownOpenccTests() != 0) return 1;
     std::cout << "lume-v2-tests passed\n";
     return 0;

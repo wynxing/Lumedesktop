@@ -417,7 +417,7 @@ Json RelatedSoftware() {
 
 Json Installation(const fs::path& install) {
     Json result{{"directory", install.u8string()}};
-    for (const auto* name : {L"LumeShell.exe",L"LumeGlass.dll", L"wallpaper-runtime\\mpv.exe", L"WebView2Loader.dll"}) {
+    for (const auto* name : {L"LumeShell.exe", L"LumeGlass.dll", L"wallpaper-runtime\\mpv.exe"}) {
         const auto file = install / name;
         std::error_code error;
         if (!fs::is_regular_file(file, error)) { result["files"][Utf8(name)] = "missing"; continue; }
@@ -429,15 +429,12 @@ Json Installation(const fs::path& install) {
             result["files"][fs::relative(entry.path(), install, error).u8string()] = {
                 {"bytes", entry.file_size(error)}, {"version", FileVersion(entry.path())}};
     }
-    const auto webview = RegistryText(HKEY_LOCAL_MACHINE,
-        L"SOFTWARE\\WOW6432Node\\Microsoft\\EdgeUpdate\\Clients\\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}", L"pv");
-    result["webView2Runtime"] = Utf8(webview);
     ULARGE_INTEGER free{};
     if (GetDiskFreeSpaceExW(install.c_str(), &free, nullptr, nullptr)) result["freeDiskMB"] = free.QuadPart >> 20;
     return result;
 }
 
-// Windows' own records of Lume, mpv or WebView processes crashing or hanging.
+// Windows' own records of Lume or mpv processes crashing or hanging.
 struct CrashRecords {
     std::string text;
     std::vector<std::string> rows;  // Newest first, one readable line each.
@@ -509,7 +506,7 @@ CrashRecords CrashEvents() {
                 xml.resize(wcslen(xml.c_str()));
                 const auto lower = Lower(xml);
                 if (records.rows.size() < MaxEventRecords &&
-                    (Contains(lower, L"lume") || Contains(lower, L"mpv.exe") || Contains(lower, L"msedgewebview2"))) {
+                    (Contains(lower, L"lume") || Contains(lower, L"mpv.exe"))) {
                     const auto text = Utf8(xml);
                     records.rows.push_back(EventRow(text));
                     raw += text + "\r\n\r\n";
@@ -522,7 +519,7 @@ CrashRecords CrashEvents() {
     records.truncated=records.truncated||scanned>=MaxScanned||GetTickCount64()-started>=3000;
     const std::string truncated=records.truncated?"Event scan stopped at its time, record or byte budget; absence of a match does not rule out older errors.\r\n":"";
     if (records.rows.empty()) {
-        records.text = records.truncated?truncated:"No Lume, mpv or WebView2 crash or hang records in the last 30 days.\r\n";
+        records.text = records.truncated?truncated:"No Lume or mpv crash or hang records in the last 30 days.\r\n";
         return records;
     }
     for (const auto& row : records.rows) records.text += row + "\r\n";
@@ -895,7 +892,7 @@ DiagnosticReportResult WriteDiagnosticReport(const DiagnosticReportInput& input)
             for (const auto* werFolder : {L"Microsoft\\Windows\\WER\\ReportArchive", L"Microsoft\\Windows\\WER\\ReportQueue"})
                 for (const auto& entry : fs::directory_iterator(fs::path(local) / werFolder, error)) {
                     const auto name = Lower(entry.path().filename().wstring());
-                    if (Contains(name, L"lume") || Contains(name, L"mpv.exe") || Contains(name, L"msedgewebview2")) reports.push_back(entry);
+                    if (Contains(name, L"lume") || Contains(name, L"mpv.exe")) reports.push_back(entry);
                 }
             newest(reports);
             for (std::size_t i = 0; i < reports.size() && i < MaxWerReports; ++i)

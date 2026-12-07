@@ -5,7 +5,6 @@
 add_library(lume-platform-windows STATIC
   platform/windows/win32_window_backend.cpp
   platform/windows/d3d11_glass_backend.cpp
-  platform/windows/webview2_runtime.cpp
   platform/windows/mpv_process_controller.cpp
   platform/windows/diagnostics/runtime_log.cpp
   platform/windows/wallpaper/media_server.cpp
@@ -217,16 +216,9 @@ add_library(lume-native-calendar STATIC
   platform/windows/calendar_runtime.cpp
 )
 target_include_directories(lume-native-calendar PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-target_include_directories(lume-native-calendar SYSTEM PRIVATE "${LUME_WEBVIEW2_PACKAGE}/build/native/include")
 target_compile_definitions(lume-native-calendar PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00 WINVER=0x0A00)
 target_link_libraries(lume-native-calendar PUBLIC lume-core PRIVATE lume-widget-ui lume-widget-material lume-window-surface d2d1 dwrite windowscodecs ole32 gdiplus user32 gdi32 uuid comctl32 imm32 shcore dwmapi shell32)
 lume_enable_native_warnings(lume-native-calendar)
-
-add_library(lume-ui-integrity STATIC platform/windows/ui_integrity.cpp)
-target_include_directories(lume-ui-integrity PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} PRIVATE "${CMAKE_BINARY_DIR}/generated")
-target_compile_definitions(lume-ui-integrity PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
-target_link_libraries(lume-ui-integrity PRIVATE bcrypt)
-lume_enable_native_warnings(lume-ui-integrity)
 
 add_library(lume-page-window STATIC
   platform/windows/native_page_window.cpp

@@ -12,7 +12,6 @@ endif()
 
 include(CTest)
 include(cmake/NativeWarnings.cmake)
-include(cmake/WebView2Sdk.cmake)
 
 include(cmake/LayerCore.cmake)
 include(cmake/LayerPlatform.cmake)
@@ -27,7 +26,6 @@ add_subdirectory(tests/unit)
 # Packaging consumes exact target paths from this configuration. Never select
 # an acceptance executable by searching output directories for the first match.
 set(lume_acceptance_probe_targets
-  lume-ui-integrity-test
   lume-window-layer-policy-test
   lume-widget-display-restore-test
   lume-application-tray-menu-test

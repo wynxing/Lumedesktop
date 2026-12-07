@@ -19,7 +19,7 @@ struct NotesSessionOptions {
     // UI-thread state changes from the widget itself (close, bounds, material).
     std::function<void(const std::wstring &)> notify = {};
     std::function<notes::Millis()> now = {};
-    // Preview tools only: a separate WebView2 profile for the notes window.
+    // Optional identifier retained for preview/testing isolation.
     std::wstring webviewProfile;
 };
 // Owns the local notes document, the standalone notes window and the small
