@@ -1133,7 +1133,7 @@ struct NotesPageWindow::State : std::enable_shared_from_this<State> {
         }
         const std::wstring rightMeta = L"UTF-8  |  " + FormatBytesLabel(WideToUtf8(bodyBox.text).size());
         surface.DrawTextLine(rightMeta, {w - 160.f, h - statusH + 4.f, 144.f, 20.f},
-            11.5f, p.textSecondary, false, DWRITE_TEXT_ALIGNMENT_RIGHT);
+            11.5f, p.textSecondary, false, DWRITE_TEXT_ALIGNMENT_TRAILING);
     }
 
     void DrawSidebar(const native_ui::ThemePalette& p, const native_ui::UiRect& box) {
@@ -1235,7 +1235,7 @@ struct NotesPageWindow::State : std::enable_shared_from_this<State> {
             wchar_t cnt[24]{};
             swprintf(cnt, 24, L"%zu", item->chars);
             surface.DrawTextLine(cnt, {rowRect.x + rowRect.w - 50.f, rowRect.y + 29.f, 40.f, 18.f},
-                11.f, p.textSecondary, false, DWRITE_TEXT_ALIGNMENT_RIGHT);
+                11.f, p.textSecondary, false, DWRITE_TEXT_ALIGNMENT_TRAILING);
 
             controls.push_back(std::move(rowCtrl));
         }
@@ -1245,6 +1245,7 @@ struct NotesPageWindow::State : std::enable_shared_from_this<State> {
 
     void DrawSingleLineInput(const native_ui::ThemePalette& p, const native_ui::UiRect& rect,
         const TextEditor& ed, bool focused, std::wstring_view placeholder, bool bold) {
+        using namespace native_ui;
         surface.FillRounded(rect, 8.f, p.controlBg);
         surface.StrokeRounded(rect, 8.f, focused ? p.accent : p.border, focused ? 1.5f : 1.f);
         const std::wstring display = ed.text + (focused ? imeComposition : std::wstring{});
