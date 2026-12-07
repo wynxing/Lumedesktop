@@ -398,10 +398,11 @@ void TestNativePageUi() {
 
     const auto qrHello = EncodeQrMatrix("hello");
     Expect(qrHello.has_value() && qrHello->size == 21, "hello encodes as Version 1 (21x21) QR");
-    // Exact ISO/IEC 18004 reference row 8 (left format bar + timing bit): #.#.#.#..
-    Expect(qrHello->At(8, 0) && !qrHello->At(8, 1) && qrHello->At(8, 2) && !qrHello->At(8, 3) &&
-               qrHello->At(8, 4) && !qrHello->At(8, 5) && qrHello->At(8, 6) && !qrHello->At(8, 7) && !qrHello->At(8, 8),
-           "QR format bar MSB-to-LSB ordering matches ISO/IEC 18004 (hello mask 0)");
+    // "hello" selects mask 7. Row 8 is the horizontal format strip, MSB at column 0,
+    // with the timing module at column 6: #..#.##.#
+    Expect(qrHello->At(8, 0) && !qrHello->At(8, 1) && !qrHello->At(8, 2) && qrHello->At(8, 3) &&
+               !qrHello->At(8, 4) && qrHello->At(8, 5) && qrHello->At(8, 6) && !qrHello->At(8, 7) && qrHello->At(8, 8),
+           "QR format bar MSB-to-LSB ordering matches ISO/IEC 18004 (hello mask 7)");
     // Exact ISO/IEC 18004 dark module + bottom-left format bit 14 at (size-1, 8)
     Expect(qrHello->At(qrHello->size - 8, 8) && qrHello->At(qrHello->size - 1, 8),
            "QR dark module and bottom-left format strip match spec");
