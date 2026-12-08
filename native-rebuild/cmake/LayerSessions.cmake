@@ -3,13 +3,13 @@
 # layer any of its sources belong to.
 
 add_library(lume-music-preferences STATIC
-  core/music/music_preferences.cpp
   core/music/music_preferences_store.cpp
   core/ui/music_preferences_protocol.cpp
   apps/shell/music_preferences_session.cpp
 )
 target_include_directories(lume-music-preferences PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_features(lume-music-preferences PUBLIC cxx_std_17)
+target_link_libraries(lume-music-preferences PUBLIC lume-core)
 lume_enable_native_warnings(lume-music-preferences)
 
 add_library(lume-desktop-icons-session STATIC apps/shell/desktop_icons_session.cpp)

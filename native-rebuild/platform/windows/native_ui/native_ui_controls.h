@@ -130,7 +130,8 @@ public:
     void Resize(unsigned widthPx, unsigned heightPx, float dpi);
     void DiscardDeviceResources();
 
-    bool BeginDraw(const ThemePalette& palette, bool clearTarget = true);
+    bool BeginDraw(const ThemePalette& palette);
+    bool BeginDraw(const ThemePalette& palette, bool clearTarget);
     bool EndDraw();
 
     ID3D11Device* D3DDevice() const noexcept { return d3dDevice_.Get(); }

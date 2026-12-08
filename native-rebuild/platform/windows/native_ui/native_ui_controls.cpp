@@ -349,6 +349,10 @@ ID2D1RenderTarget* NativeSurface::RenderTarget() const noexcept {
     return hwndTarget_.Get();
 }
 
+bool NativeSurface::BeginDraw(const ThemePalette& palette) {
+    return BeginDraw(palette, true);
+}
+
 bool NativeSurface::BeginDraw(const ThemePalette& palette, bool clearTarget) {
     auto* rt = RenderTarget();
     if (!rt) return false;
