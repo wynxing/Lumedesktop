@@ -607,7 +607,11 @@ void TestNativeNotesWindow() {
         lume::platform::windows::NotesPageWindow win;
         lume::platform::windows::NotesPageOptions opts;
         opts.noteId = "n-test";
-        opts.preferences = {280, 260, true, false, false, false, 40, 40};
+        opts.preferences.enabled = true;
+        opts.preferences.width = 280;
+        opts.preferences.height = 260;
+        opts.preferences.x = 40;
+        opts.preferences.y = 40;
         openOk = win.Open(GetModuleHandleW(nullptr),
             [&](const std::wstring& msg) {
                 if (msg.find(L"\"snapshot\"") != std::wstring::npos) {
