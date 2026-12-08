@@ -22,15 +22,13 @@ foreach(relative IN LISTS previous_ui_files)
 endforeach()
 
 foreach(relative IN LISTS ui_files)
-  if(relative MATCHES "${ui_development_directories}" OR relative MATCHES "\\.test\\.|^music-visualizers/(.*/)?(source|src)/|^music-visualizers/reference/contracts\\.js$")
+  if(relative MATCHES "${ui_development_directories}" OR relative MATCHES "\\.test\\.")
     continue()
   endif()
   if(NOT relative STREQUAL "assets/notifications/off-work-squidward.wav" AND
-     NOT relative MATCHES "\\.(png|jpg|jpeg|svg|webp|ttf|otf|woff|woff2|js|mjs|css|html)$" AND
+     NOT relative MATCHES "\\.(png|jpg|jpeg|svg|webp|ttf|otf|woff|woff2)$" AND
      NOT relative MATCHES "^assets/sources/.*\\.md$" AND
-     NOT relative MATCHES "^assets/music/(SOURCES\\.md|lucide-LICENSE\\.txt)$" AND
-     NOT relative MATCHES "^music-visualizers/.*\\.(txt|md|json)$" AND
-     NOT relative MATCHES "^music-visualizers/.*/licenses/.*(LICENSE|LICENCE|COPYING|NOTICE)$")
+     NOT relative MATCHES "^assets/music/(SOURCES\\.md|lucide-LICENSE\\.txt)$")
     continue()
   endif()
   get_filename_component(parent "${relative}" DIRECTORY)

@@ -131,8 +131,15 @@ public:
     void DiscardDeviceResources();
 
     bool BeginDraw(const ThemePalette& palette);
+    bool BeginDraw(const ThemePalette& palette, bool clearTarget);
     bool EndDraw();
 
+    ID3D11Device* D3DDevice() const noexcept { return d3dDevice_.Get(); }
+    ID3D11DeviceContext* D3DContext() const noexcept { return d3dContext_.Get(); }
+    ID3D11RenderTargetView* BackbufferRtv() const noexcept { return backbufferRtv_.Get(); }
+    IDXGISwapChain1* SwapChain() const noexcept { return swapChain_.Get(); }
+    unsigned TargetWidthPx() const noexcept { return targetW_; }
+    unsigned TargetHeightPx() const noexcept { return targetH_; }
     ID2D1DeviceContext* Context() const noexcept { return d2dContext_.Get(); }
     ID2D1HwndRenderTarget* HwndTarget() const noexcept { return hwndTarget_.Get(); }
     ID2D1RenderTarget* RenderTarget() const noexcept;
@@ -180,6 +187,8 @@ private:
     Microsoft::WRL::ComPtr<IWICImagingFactory> wic_;
 
     Microsoft::WRL::ComPtr<ID3D11Device> d3dDevice_;
+    Microsoft::WRL::ComPtr<ID3D11DeviceContext> d3dContext_;
+    Microsoft::WRL::ComPtr<ID3D11RenderTargetView> backbufferRtv_;
     Microsoft::WRL::ComPtr<IDXGIDevice> dxgiDevice_;
     Microsoft::WRL::ComPtr<ID2D1Device> d2dDevice_;
     Microsoft::WRL::ComPtr<ID2D1DeviceContext> d2dContext_;

@@ -60,6 +60,7 @@
 0x6e7        local     platform/windows/dynamic_island/island_window.cpp
 0x6ea        local     platform/windows/native_page_window.cpp
 0x6eb        local     platform/windows/native_page_window.cpp
+0x6ec        local     platform/windows/native_page_window.cpp
 0x6f6        local     platform/windows/control_center/control_center_window.cpp
 0x6f8        local     platform/windows/control_center/control_center_window.cpp
 0x6f9        local     platform/windows/control_center/control_center_window.cpp

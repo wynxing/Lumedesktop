@@ -4,6 +4,7 @@
 #include "platform/windows/diagnostics/runtime_log.h"
 #include "platform/windows/lume_resource.h"
 #include "platform/windows/lume_window_ids.h"
+#include "platform/windows/music/visualizer_renderer.h"
 #include "platform/windows/native_ui/native_page_model.h"
 #include "platform/windows/native_ui/native_ui_controls.h"
 #include "platform/windows/rounded_window_surface.h"
@@ -16,10 +17,13 @@
 #include <windowsx.h>
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <iostream>
 #include <numeric>
+#include <thread>
 #include <utility>
 
 namespace lume::platform::windows {
@@ -28,6 +32,7 @@ namespace {
 constexpr const wchar_t* kClassName = lume::window_ids::ManagerClass;
 constexpr UINT kPageCommandMessage = WM_APP + 0x6ea;
 constexpr UINT kImageReadyMessage = WM_APP + 0x6eb;
+constexpr UINT kVisualizerTickMessage = WM_APP + 0x6ec;
 constexpr UINT kRenderTickTimer = 1;
 constexpr DWORD kDwmUseImmersiveDarkMode = 20;
 constexpr DWORD kDwmWindowCornerPreference = 33;
@@ -137,6 +142,7 @@ ui::PageCommand WidgetResetCommand(std::string_view id) noexcept {
 }  // namespace
 
 struct NativePageWindow::State final : std::enable_shared_from_this<State> {
+    ~State() { StopVisualizerThread(); }
     HWND hwnd = nullptr;
     CommandHandler handler;
     WallpaperHandler wallpaperHandler;
@@ -171,6 +177,16 @@ struct NativePageWindow::State final : std::enable_shared_from_this<State> {
     native_ui::NativePageModel model;
     native_ui::NativeSurface surface;
     native_ui::UiInteractionState interaction;
+    MusicVisualizerRenderer visualizer;
+    native_ui::UiRect musicStageRect{};
+    bool musicPageNotifiedOpen = false;
+    bool musicPageNotifiedVisible = false;
+    std::string lastAutoLyricsTrackId;
+    std::string lastAutoScoreTrackId;
+    std::thread visualizerThread;
+    std::atomic<bool> visualizerStop{true};
+    std::atomic<bool> visualizerTickPending{false};
+    std::chrono::steady_clock::time_point lastVisualizerFrame{};
     std::vector<native_ui::UiControl> controls;
     float scrollY = 0.f;
     float maxScrollY = 0.f;
@@ -287,11 +303,102 @@ struct NativePageWindow::State final : std::enable_shared_from_this<State> {
         if (nowVisible == activeVisible) return;
         activeVisible = nowVisible;
         if (!nowVisible) {
+            StopVisualizerThread();
+            visualizer.Shutdown();
             surface.DiscardDeviceResources();
         } else {
             MarkDirtyAndRedraw();
         }
+        SyncMusicSessionLifecycle();
+        UpdateVisualizerThread();
         if (visibilityHandler) visibilityHandler(nowVisible);
+    }
+
+    bool VisualizerStageActive() const noexcept {
+        return !closing && activeVisible &&
+               model.activePage == native_ui::NavPage::Music &&
+               model.musicTab == native_ui::MusicSubTab::Lyrics;
+    }
+
+    void StopVisualizerThread() {
+        visualizerStop.store(true, std::memory_order_release);
+        if (visualizerThread.joinable()) visualizerThread.join();
+        visualizerTickPending.store(false, std::memory_order_release);
+    }
+
+    void UpdateVisualizerThread() {
+        const bool shouldRun = !verification && VisualizerStageActive() && hwnd;
+        if (shouldRun) {
+            if (visualizerThread.joinable()) return;
+            visualizerStop.store(false, std::memory_order_release);
+            visualizerTickPending.store(false, std::memory_order_release);
+            lastVisualizerFrame = std::chrono::steady_clock::now();
+            HWND targetHwnd = hwnd;
+            visualizerThread = std::thread([this, targetHwnd] {
+                Microsoft::WRL::ComPtr<IDXGIFactory1> factory;
+                CreateDXGIFactory1(IID_PPV_ARGS(factory.GetAddressOf()));
+                while (!visualizerStop.load(std::memory_order_acquire)) {
+                    bool waitedVBlank = false;
+                    if (factory) {
+                        const HMONITOR mon = MonitorFromWindow(targetHwnd, MONITOR_DEFAULTTONEAREST);
+                        Microsoft::WRL::ComPtr<IDXGIAdapter1> adapter;
+                        for (UINT ai = 0; !waitedVBlank && factory->EnumAdapters1(ai, adapter.GetAddressOf()) != DXGI_ERROR_NOT_FOUND; ++ai) {
+                            Microsoft::WRL::ComPtr<IDXGIOutput> output;
+                            for (UINT oi = 0; adapter->EnumOutputs(oi, output.GetAddressOf()) != DXGI_ERROR_NOT_FOUND; ++oi) {
+                                DXGI_OUTPUT_DESC od{};
+                                if (SUCCEEDED(output->GetDesc(&od)) && od.Monitor == mon) {
+                                    waitedVBlank = SUCCEEDED(output->WaitForVBlank());
+                                    break;
+                                }
+                                output.Reset();
+                            }
+                            adapter.Reset();
+                        }
+                    }
+                    if (!waitedVBlank) Sleep(8);
+                    if (visualizerStop.load(std::memory_order_acquire)) break;
+                    if (!visualizerTickPending.exchange(true, std::memory_order_acq_rel)) {
+                        PostMessageW(targetHwnd, kVisualizerTickMessage, 0, 0);
+                    }
+                }
+            });
+        } else {
+            StopVisualizerThread();
+        }
+    }
+
+    void SyncMusicSessionLifecycle() {
+        if (closing) return;
+        const bool wantOpen = (model.activePage == native_ui::NavPage::Music);
+        if (wantOpen && !musicPageNotifiedOpen) {
+            DispatchAppCommand(model.BuildMusicCommand("open"));
+            musicPageNotifiedOpen = true;
+            musicPageNotifiedVisible = activeVisible;
+            if (!activeVisible) DispatchAppCommand(model.BuildMusicBoolCommand("visibility", false));
+        } else if (!wantOpen && musicPageNotifiedOpen) {
+            DispatchAppCommand(model.BuildMusicCommand("close"));
+            musicPageNotifiedOpen = false;
+            musicPageNotifiedVisible = false;
+            lastAutoLyricsTrackId.clear();
+            lastAutoScoreTrackId.clear();
+        } else if (musicPageNotifiedOpen && musicPageNotifiedVisible != activeVisible) {
+            musicPageNotifiedVisible = activeVisible;
+            DispatchAppCommand(model.BuildMusicBoolCommand("visibility", activeVisible));
+        }
+
+        if (wantOpen && activeVisible && model.musicTab == native_ui::MusicSubTab::Lyrics && model.music.current) {
+            const auto& id = model.music.current->id;
+            const auto sess = model.music.session ? model.music.session : 1;
+            if (model.music.lyricsTrackId != id && lastAutoLyricsTrackId != id) {
+                lastAutoLyricsTrackId = id;
+                DispatchAppCommand(model.BuildMusicTrackCommand("loadLyrics", id, sess));
+            }
+            if (model.music.preferences.mode == "motif" &&
+                model.music.melodyTrackId != id && lastAutoScoreTrackId != id) {
+                lastAutoScoreTrackId = id;
+                DispatchAppCommand(model.BuildMusicTrackCommand("loadScore", id, sess));
+            }
+        }
     }
 
     void MarkDirtyAndRedraw() {
@@ -323,6 +430,8 @@ struct NativePageWindow::State final : std::enable_shared_from_this<State> {
             if (model.appSettings.interfaceScale != prevScale && !resizingInterface) {
                 SetScale(model.appSettings.interfaceScale);
             }
+            SyncMusicSessionLifecycle();
+            UpdateVisualizerThread();
             MarkDirtyAndRedraw();
         }
     }
@@ -353,9 +462,16 @@ struct NativePageWindow::State final : std::enable_shared_from_this<State> {
 
     void Close() {
         if (closing) return;
+        StopVisualizerThread();
+        if (musicPageNotifiedOpen && applicationHandler) {
+            applicationHandler(model.BuildMusicCommand("close"));
+            musicPageNotifiedOpen = false;
+            musicPageNotifiedVisible = false;
+        }
         closing = true;
         if (hwnd) KillTimer(hwnd, kRenderTickTimer);
         surface.SetNotifyTarget(nullptr, 0);
+        visualizer.Shutdown();
         surface.DiscardDeviceResources();
         handler = {};
         wallpaperHandler = {};
@@ -411,6 +527,7 @@ struct NativePageWindow::State final : std::enable_shared_from_this<State> {
         labels.clear();
         images.clear();
         qrCodes.clear();
+        musicStageRect = {};
 
         RECT rc{};
         if (hwnd) GetClientRect(hwnd, &rc);
@@ -451,6 +568,8 @@ struct NativePageWindow::State final : std::enable_shared_from_this<State> {
                 model.activePage = target;
                 scrollY = 0.f;
                 interaction.focusedInputId.clear();
+                SyncMusicSessionLifecycle();
+                UpdateVisualizerThread();
                 MarkDirtyAndRedraw();
             };
             controls.push_back(std::move(tab));
@@ -854,10 +973,10 @@ struct NativePageWindow::State final : std::enable_shared_from_this<State> {
                     DispatchAppCommand(model.BuildMusicOnlineCommand(model.NextRequestId(), model.music.activeProvider, "playlists"));
                 } else if (target == MusicSubTab::Likes) {
                     DispatchAppCommand(model.BuildMusicOnlineCommand(model.NextRequestId(), model.music.activeProvider, "likes"));
-                } else if (target == MusicSubTab::Lyrics && model.music.current) {
-                    DispatchAppCommand(model.BuildMusicTrackCommand("loadLyrics", model.music.current->id,
-                        model.music.session ? model.music.session : 1));
+                } else if (target == MusicSubTab::Lyrics) {
+                    SyncMusicSessionLifecycle();
                 }
+                UpdateVisualizerThread();
                 MarkDirtyAndRedraw();
             };
             controls.push_back(std::move(tBtn));
@@ -910,7 +1029,81 @@ struct NativePageWindow::State final : std::enable_shared_from_this<State> {
         }
 
         if (model.musicTab == MusicSubTab::Lyrics) {
-            if (model.music.lyrics.empty()) {
+            struct StageModeDef { const char* id; std::wstring_view zh; std::wstring_view en; };
+            const StageModeDef modes[] = {
+                {"partita", L"云阶", L"Partita"},
+                {"3d", L"3D 曲线", L"3D Curve"},
+                {"lumiere", L"绘光", L"Lumiere"},
+                {"motif", L"音符律动", L"Motif"},
+            };
+            float mx = pad;
+            for (const auto& m : modes) {
+                UiControl mBtn{"mus.vis." + std::string(m.id), ControlKind::Segmented,
+                    {mx, y, 76.f, 28.f}, std::wstring(model.Tr(m.zh, m.en))};
+                mBtn.active = (model.music.preferences.mode == m.id);
+                const std::string modeId = m.id;
+                mBtn.onClick = [this, modeId] {
+                    auto next = model.music.preferences;
+                    next.mode = modeId;
+                    model.music.preferences = next;
+                    DispatchAppCommand(model.BuildMusicPreferencesApplyCommand(
+                        model.NextRequestId(), model.music.preferencesRevision, next));
+                    SyncMusicSessionLifecycle();
+                    MarkDirtyAndRedraw();
+                };
+                controls.push_back(std::move(mBtn));
+                mx += 82.f;
+            }
+
+            const bool starRiverOn = (model.music.preferences.effectMode == "star-river");
+            UiControl starBtn{"mus.vis.star", ControlKind::Segmented, {mx, y, 76.f, 28.f},
+                std::wstring(model.Tr(L"星河", L"StarRiver"))};
+            starBtn.active = starRiverOn;
+            starBtn.onClick = [this, starRiverOn] {
+                auto next = model.music.preferences;
+                next.effectMode = starRiverOn ? "none" : "star-river";
+                model.music.preferences = next;
+                DispatchAppCommand(model.BuildMusicPreferencesApplyCommand(
+                    model.NextRequestId(), model.music.preferencesRevision, next));
+                MarkDirtyAndRedraw();
+            };
+            controls.push_back(std::move(starBtn));
+
+            const auto& subMode = model.music.preferences.subtitleContentMode;
+            std::wstring subLabel = std::wstring(model.Tr(L"字幕: 译", L"Sub: Trans"));
+            std::string nextSub = "romanization";
+            if (subMode == "romanization") {
+                subLabel = std::wstring(model.Tr(L"字幕: 音", L"Sub: Rom"));
+                nextSub = "both";
+            } else if (subMode == "both") {
+                subLabel = std::wstring(model.Tr(L"字幕: 双", L"Sub: Both"));
+                nextSub = "none";
+            } else if (subMode == "none") {
+                subLabel = std::wstring(model.Tr(L"字幕: 关", L"Sub: Off"));
+                nextSub = "translation";
+            }
+            UiControl subBtn{"mus.vis.sub", ControlKind::Button, {pad + cw - 96.f, y, 96.f, 28.f}, std::move(subLabel)};
+            subBtn.onClick = [this, nextSub] {
+                auto next = model.music.preferences;
+                next.subtitleContentMode = nextSub;
+                model.music.preferences = next;
+                DispatchAppCommand(model.BuildMusicPreferencesApplyCommand(
+                    model.NextRequestId(), model.music.preferencesRevision, next));
+                MarkDirtyAndRedraw();
+            };
+            controls.push_back(std::move(subBtn));
+
+            y += 36.f;
+            const float stageH = std::max(100.f, (body.y + body.h) - y - 10.f);
+            musicStageRect = {pad, y, cw, stageH};
+            if (surface.UsesDirectComposition()) {
+                decors.push_back({musicStageRect, D2D1::ColorF(0.f, 0.f, 0.f, 0.f), pal.border, 12.f, 1.f});
+                if (model.music.lyrics.empty()) {
+                    labels.push_back({std::wstring(model.Tr(L"暂无歌词（播放歌曲后自动加载）", L"No lyrics loaded yet")),
+                        {pad + 16.f, y + stageH - 36.f, cw - 32.f, 24.f}, 12.5f, pal.textSecondary,
+                        false, false, DWRITE_TEXT_ALIGNMENT_CENTER});
+                }
+            } else if (model.music.lyrics.empty()) {
                 labels.push_back({std::wstring(model.Tr(L"暂无歌词（播放歌曲后自动加载）", L"No lyrics loaded yet")),
                     {pad, y + 30.f, cw, 28.f}, 14.f, pal.textSecondary, false, false, DWRITE_TEXT_ALIGNMENT_CENTER});
             } else {
@@ -925,7 +1118,7 @@ struct NativePageWindow::State final : std::enable_shared_from_this<State> {
                     y += 32.f;
                 }
             }
-            maxScrollY = std::max(0.f, (y + scrollY) - (body.y + body.h));
+            maxScrollY = 0.f;
             return;
         }
 
@@ -1216,13 +1409,80 @@ struct NativePageWindow::State final : std::enable_shared_from_this<State> {
         if (layoutDirty) RebuildLayout();
 
         const auto pal = native_ui::MakeThemePalette(model.IsDarkTheme());
-        if (!surface.BeginDraw(pal)) {
+        bool d3dRendered = false;
+        if (model.activePage == native_ui::NavPage::Music &&
+            model.musicTab == native_ui::MusicSubTab::Lyrics &&
+            musicStageRect.w > 8.f && musicStageRect.h > 8.f &&
+            surface.UsesDirectComposition() && surface.BackbufferRtv()) {
+            if (!visualizer.Initialized()) {
+                visualizer.Initialize(surface.D3DDevice(), surface.D3DContext(), surface.WriteFactory());
+                lastVisualizerFrame = std::chrono::steady_clock::now();
+            }
+            if (visualizer.Initialized()) {
+                const auto now = std::chrono::steady_clock::now();
+                const float dt = lastVisualizerFrame.time_since_epoch().count() > 0
+                    ? std::chrono::duration<float>(now - lastVisualizerFrame).count()
+                    : 0.f;
+                lastVisualizerFrame = now;
+
+                const std::string trackId = model.music.current ? model.music.current->id : std::string{};
+                const auto& subMode = model.music.preferences.subtitleContentMode;
+                std::vector<VisualizerLyricInput> visLines;
+                visLines.reserve(model.music.lyrics.size());
+                for (const auto& l : model.music.lyrics) {
+                    VisualizerLyricInput item;
+                    item.startTime = l.startTime;
+                    item.endTime = l.endTime;
+                    item.text = l.fullText;
+                    if (subMode == "translation") item.subtitle = l.translation;
+                    else if (subMode == "romanization") item.subtitle = l.romanization;
+                    else if (subMode == "both") {
+                        item.subtitle = l.romanization;
+                        if (!l.translation.empty()) {
+                            if (!item.subtitle.empty()) item.subtitle += L" · ";
+                            item.subtitle += l.translation;
+                        }
+                    }
+                    visLines.push_back(std::move(item));
+                }
+                visualizer.SetTrack(trackId, visLines, model.music.melody, subMode);
+
+                double effectivePos = model.music.position;
+                if (model.music.playing && model.music.stateTickMs > 0) {
+                    const double elapsedSec = static_cast<double>(GetTickCount64() - model.music.stateTickMs) / 1000.0;
+                    const double cap = model.music.duration > 0.0 ? model.music.duration : 86400.0;
+                    effectivePos = std::min(cap, effectivePos + std::min(elapsedSec, 1.0));
+                }
+
+                const float scale = dpi / 96.f;
+                const LONG maxW = static_cast<LONG>(surface.TargetWidthPx());
+                const LONG maxH = static_cast<LONG>(surface.TargetHeightPx());
+                const LONG sL = std::clamp(static_cast<LONG>(std::floor(musicStageRect.x * scale)), 0L, maxW);
+                const LONG sT = std::clamp(static_cast<LONG>(std::floor(musicStageRect.y * scale)), 0L, maxH);
+                const LONG sR = std::clamp(static_cast<LONG>(std::ceil((musicStageRect.x + musicStageRect.w) * scale)), sL + 1L, maxW);
+                const LONG sB = std::clamp(static_cast<LONG>(std::ceil((musicStageRect.y + musicStageRect.h) * scale)), sT + 1L, maxH);
+                const D3D11_RECT scissor{sL, sT, sR, sB};
+                const float bgPremul[4]{
+                    pal.backdropTint.r * pal.backdropTint.a,
+                    pal.backdropTint.g * pal.backdropTint.a,
+                    pal.backdropTint.b * pal.backdropTint.a,
+                    pal.backdropTint.a,
+                };
+                d3dRendered = visualizer.Render(surface.BackbufferRtv(), scissor,
+                    static_cast<float>(sR - sL), static_cast<float>(sB - sT), scale,
+                    effectivePos, dt, model.music.playing, model.music.analysis,
+                    model.music.preferences, model.IsDarkTheme(), bgPremul);
+            }
+        }
+
+        if (!surface.BeginDraw(pal, !d3dRendered)) {
+            visualizer.Shutdown();
             surface.DiscardDeviceResources();
             return;
         }
         auto* rt = surface.RenderTarget();
         for (const auto& d : decors) {
-            surface.FillRounded(d.rect, d.radius, d.fill);
+            if (d.fill.a > 0.f) surface.FillRounded(d.rect, d.radius, d.fill);
             if (d.strokeWidth > 0.f) surface.StrokeRounded(d.rect, d.radius, d.stroke, d.strokeWidth);
         }
         for (const auto& img : images) {
@@ -1250,6 +1510,7 @@ struct NativePageWindow::State final : std::enable_shared_from_this<State> {
             surface.DrawControl(ctrl, pal, interaction, inputBuf);
         }
         if (!surface.EndDraw()) {
+            visualizer.Shutdown();
             surface.DiscardDeviceResources();
         }
     }
@@ -1431,6 +1692,10 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
     }
     case kImageReadyMessage:
         if (state->surface.DrainCompletedDownloads()) state->MarkDirtyAndRedraw();
+        return 0;
+    case kVisualizerTickMessage:
+        state->visualizerTickPending.store(false, std::memory_order_release);
+        if (state->VisualizerStageActive()) InvalidateRect(hwnd, nullptr, FALSE);
         return 0;
     case WM_DROPFILES: {
         HDROP drop = reinterpret_cast<HDROP>(wparam);

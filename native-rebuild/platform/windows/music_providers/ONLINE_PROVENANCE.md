@@ -184,7 +184,7 @@ Folia 历史源码全文检索只找到加密请求及
 以下许可分别适用于网易云参考代码（Copyright (c) 2013-2022 Binaryify）和
 酷狗参考代码（Copyright (c) 2023 MakcRe）；不得将 Folia 的 AGPL 部分重标为 MIT。
 Folia 完整 AGPL v3 文本已保存在
-`native-rebuild/ui/music-visualizers/vendor/licenses/Folia-AGPL-3.0.txt`，
+`native-rebuild/licenses/Folia-AGPL-3.0.txt`，
 对应 notice 为同目录 `Folia-NOTICE.md`，发布时需随原生移植代码一并保留。
 
 Permission is hereby granted, free of charge, to any person obtaining a copy

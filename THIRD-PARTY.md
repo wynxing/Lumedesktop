@@ -7,8 +7,7 @@ Lume 客户端整体按 AGPL-3.0 发布（见 `LICENSE`）。其中包含的第�
 
 | 项目 | 许可 | 位置 | 说明 |
 |---|---|---|---|
-| Folia Major（chthollyphile/folia-major） | AGPL-3.0 | `native-rebuild/ui/music-visualizers/`；在线音乐协议 `platform/windows/music_online_provider.cpp`、`platform/windows/music_providers/` | 原始源码保存在对应目录；Lume 的改动见各目录 `SOURCES.md` |
-| Mineradio（XxHuberrr/Mineradio） | GPL-3.0 | 星河粒子着色器与几何：`ui/music-visualizers/vendor/` | 经 Folia 移植 |
+| Folia Major（chthollyphile/folia-major） | AGPL-3.0 | 在线音乐协议 `platform/windows/music_online_provider.cpp`、`platform/windows/music_providers/` | 原许可证与声明见 `licenses/Folia-AGPL-3.0.txt`、`licenses/Folia-NOTICE.md`；Lume 的改动见各目录 `SOURCES.md` |
 | TranslucentTB 2026.1 | GPL-3.0 | `native-rebuild/vendor/taskbar-runtime/2026.1/` | Windows 11 任务栏核心，独立进程。上游源码提交 `322e2b7395a51975150126276308b415970e080b`，Lume 补丁 `lume-taskbar-core.patch`，详见同目录 `NOTICE.md` |
 | mpv（含 FFmpeg、libplacebo） | GPL-2.0+ / LGPL | 安装包 `wallpaper-runtime/mpv.exe`（不在本仓库） | 壁纸播放器，独立进程。版本：mpv v0.41.0-724-g71ebd0840，FFmpeg N-124864-gf8af47b64，libplacebo v7.365.0。源码见 https://github.com/mpv-player/mpv 、https://ffmpeg.org 、https://code.videolan.org/videolan/libplacebo |
 | 组件菜单、颜色选择器、位置编辑器 | GPL（见目录 `LICENSE`） | `native-rebuild/platform/windows/widget_ui/` | 来源见同目录 `SOURCES.md` |
@@ -17,10 +16,6 @@ Lume 客户端整体按 AGPL-3.0 发布（见 `LICENSE`）。其中包含的第�
 
 | 项目 | 许可 | 位置 |
 |---|---|---|
-| Three.js | MIT | `ui/music-visualizers/vendor/`、`motif-vendor/` |
-| PixiJS 及依赖（@pixi/colord、earcut、eventemitter3、ismobilejs、parse-svg-path、tiny-lru、@xmldom/xmldom） | MIT / ISC / BSD-3 | `ui/music-visualizers/lumiere/`、`reference*/` |
-| React、react-dom、scheduler、use-sync-external-store、@react-three/fiber、its-fine、suspend-react、react-use-measure、zustand | MIT | `ui/music-visualizers/reference*/` |
-| framer-motion、motion-dom、motion-utils、@chenglou/pretext | MIT | `ui/music-visualizers/` |
 | md4c 0.5.2 | MIT | `native-rebuild/vendor/md4c/`（原生 Markdown 便签解析） |
 | lunar-javascript 1.7.7 | MIT | 农历与黄历数据 |
 | OpenCC 数据 | Apache-2.0 | 紧凑繁简转换词表（`core/ui/zh_convert*`） |
