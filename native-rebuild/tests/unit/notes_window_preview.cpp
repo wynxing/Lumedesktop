@@ -292,7 +292,6 @@ int wmain(int argc, wchar_t **argv) {
     options.notesPath = notesFile;
     options.widgetPath = (data / L"notes-widget.json").u8string();
     options.files = &files;
-    options.webviewProfile = (output / L"webview").wstring();
     const auto module = fallback ? nullptr : LoadLibraryW(L"LumeGlass.dll");
     Require(fallback || module, "production material module");
     const auto statistics = module ? Resolve<LumeMaterialStatisticsFn>(module, "LumeMaterialStatistics") : nullptr;

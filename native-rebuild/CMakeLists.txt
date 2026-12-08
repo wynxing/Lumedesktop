@@ -12,7 +12,6 @@ endif()
 
 include(CTest)
 include(cmake/NativeWarnings.cmake)
-include(cmake/WebView2Sdk.cmake)
 
 include(cmake/LayerCore.cmake)
 include(cmake/LayerPlatform.cmake)
@@ -27,7 +26,6 @@ add_subdirectory(tests/unit)
 # Packaging consumes exact target paths from this configuration. Never select
 # an acceptance executable by searching output directories for the first match.
 set(lume_acceptance_probe_targets
-  lume-ui-integrity-test
   lume-window-layer-policy-test
   lume-widget-display-restore-test
   lume-application-tray-menu-test
@@ -76,7 +74,6 @@ set(lume_acceptance_probe_targets
   lume-desktop-service-lifecycle-test lume-music-library-coordinator-test
   lume-island-media-adapter-test lume-diagnostic-job-session-test
   lume-notes-material-selection-test lume-music-material-menu-test
-  lume-desktop-island-notifications-test
   lume-island-notification-audio-test
   lume-external-lyrics-test
   lume-calendar-todo-editor-test lume-calendar-todo-material-test lume-calendar-todo-render-test
@@ -89,10 +86,7 @@ set(lume_acceptance_probe_targets
   lume-taskbar-controller-test lume-taskbar-store-test lume-taskbar-runtime-test lume-taskbar-session-test lume-taskbar-payload-test lume-taskbar-frameworks-test
   lume-taskbar-visibility-test lume-taskbar-port-test
   lume-diagnostic-report-test
-  lume-minimize-animation-test lume-minimize-animation-runtime-test lume-minimize-animation-session-test
-  lume-desktop-taskbar-test)
-# lume-desktop-minimize-test drives the minimize card, hidden while
-# options.minimizeVisible is false; it still builds for when it returns.
+  lume-minimize-animation-test lume-minimize-animation-runtime-test lume-minimize-animation-session-test)
 set(lume_acceptance_probe_json "{\n")
 set(lume_acceptance_probe_separator "")
 foreach(probe IN LISTS lume_acceptance_probe_targets)

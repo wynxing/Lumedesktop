@@ -6,6 +6,7 @@ target_link_libraries(lume-v2-tests PRIVATE
   lume-organizer-view
   lume-music-online
   lume-page-window
+  lume-notes-session
   lume-account-session
   lume-application-settings-session
 )

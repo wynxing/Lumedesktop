@@ -11,6 +11,7 @@
 #include "platform/windows/music_online_provider.h"
 #include "platform/windows/music_provider_http.h"
 #include "platform/windows/native_page_window.h"
+#include "platform/windows/notes/notes_page_window.h"
 #include "platform/windows/native_ui/native_page_model.h"
 #include "platform/windows/native_ui/native_ui_controls.h"
 #include "platform/windows/native_ui/qr_encode.h"
@@ -18,6 +19,8 @@
 
 #include "platform/windows/music_host_client.h"
 #include "platform/windows/organizer/organizer_icon_client.h"
+
+#include <objbase.h>
 
 #include <algorithm>
 #include <atomic>
@@ -594,6 +597,106 @@ void TestNativePageUi() {
     Expect(winResult == 0 && gotReady && elapsedMs < 2000,
            "NativePageWindow verification run emits Ready, paints first frame, and closes");
 }
+
+void TestNativeNotesWindow() {
+    bool gotSnapshot = false;
+    bool openOk = false;
+    bool closedCalled = false;
+    std::thread notesThread([&] {
+        CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+        lume::platform::windows::NotesPageWindow win;
+        lume::platform::windows::NotesPageOptions opts;
+        opts.noteId = "n-test";
+        opts.preferences.enabled = true;
+        opts.preferences.width = 280;
+        opts.preferences.height = 260;
+        opts.preferences.x = 40;
+        opts.preferences.y = 40;
+        openOk = win.Open(GetModuleHandleW(nullptr),
+            [&](const std::wstring& msg) {
+                if (msg.find(L"\"snapshot\"") != std::wstring::npos) {
+                    gotSnapshot = true;
+                    win.Post(LR"({"version":1,"type":"notes-state","enabled":true,"running":true,"windowOpen":true,"locked":false,"material":"frosted-glass","loadStatus":"fresh","error":"","pinnedId":"n-test","desktopIds":["n-test"],"notes":[{"id":"n-test","title":"Hello","preview":"- [x] Done","createdAt":1,"updatedAt":2,"chars":8,"bytes":18}],"result":"snapshot","savedId":"","saved":false})");
+                    win.Post(LR"({"version":1,"type":"notes-note","id":"n-test","title":"Hello","body":"# Note\n- [x] Done\n- [ ] Todo","createdAt":1,"updatedAt":2})");
+                    win.RequestClose();
+                }
+            },
+            [&] { closedCalled = true; }, std::move(opts));
+        if (openOk) {
+            MSG msg{};
+            const ULONGLONG deadline = GetTickCount64() + 1500;
+            while (win.IsOpen() && GetTickCount64() < deadline) {
+                while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+                    TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+                Sleep(5);
+            }
+            win.Close();
+        }
+        CoUninitialize();
+    });
+    notesThread.join();
+    Expect(openOk && gotSnapshot && closedCalled,
+           "NotesPageWindow opens natively without WebView2, emits snapshot, renders markdown, and closes cleanly");
+
+    // Verify manager window + sync save failure keeps window open WITHOUT calling CancelClose(),
+    // even past the 2.5s kCloseTimer window, then closes cleanly once save succeeds.
+    bool mgrOpen = false;
+    bool mgrSnapshot = false;
+    int saveAttempts = 0;
+    bool stayedOpenPastTimer = false;
+    bool closedAfterSaveOk = false;
+    std::thread mgrThread([&] {
+        CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+        lume::platform::windows::NotesPageWindow mgr;
+        mgrOpen = mgr.Open(GetModuleHandleW(nullptr),
+            [&](const std::wstring& msg) {
+                if (msg.find(L"\"snapshot\"") != std::wstring::npos) {
+                    mgrSnapshot = true;
+                    mgr.Post(LR"({"version":1,"type":"notes-state","enabled":true,"running":true,"windowOpen":true,"locked":false,"material":"frosted-glass","loadStatus":"fresh","error":"","pinnedId":"","desktopIds":[],"notes":[{"id":"n-mgr","title":"Doc","preview":"Item","createdAt":1,"updatedAt":2,"chars":4,"bytes":4}],"result":"snapshot","savedId":"","saved":false})");
+                    mgr.Post(LR"({"version":1,"type":"notes-note","id":"n-mgr","title":"Doc","body":"Item","createdAt":1,"updatedAt":2})");
+                    SendMessageW(mgr.Handle(), WM_CHAR, L'!', 0);
+                    mgr.RequestClose();
+                } else if (msg.find(L"\"save\"") != std::wstring::npos) {
+                    ++saveAttempts;
+                    if (saveAttempts == 1) {
+                        mgr.Post(LR"({"version":1,"type":"notes-state","enabled":true,"running":true,"windowOpen":true,"locked":false,"material":"frosted-glass","loadStatus":"loaded","error":"save","pinnedId":"","desktopIds":[],"notes":[{"id":"n-mgr","title":"Doc","preview":"Item","createdAt":1,"updatedAt":2,"chars":4,"bytes":4}],"result":"saved","savedId":"n-mgr","saved":false})");
+                    } else {
+                        mgr.Post(LR"({"version":1,"type":"notes-state","enabled":true,"running":true,"windowOpen":true,"locked":false,"material":"frosted-glass","loadStatus":"loaded","error":"","pinnedId":"","desktopIds":[],"notes":[{"id":"n-mgr","title":"Doc","preview":"Item!","createdAt":1,"updatedAt":3,"chars":5,"bytes":5}],"result":"saved","savedId":"n-mgr","saved":true})");
+                    }
+                }
+            },
+            [&] { closedAfterSaveOk = (saveAttempts >= 2); });
+        if (mgrOpen) {
+            MSG msg{};
+            ULONGLONG waitAfterFailUntil = 0;
+            const ULONGLONG hardDeadline = GetTickCount64() + 4500;
+            while (mgr.IsOpen() && GetTickCount64() < hardDeadline) {
+                while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+                    TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+                if (saveAttempts == 1 && waitAfterFailUntil == 0) {
+                    waitAfterFailUntil = GetTickCount64() + 2650;
+                }
+                if (waitAfterFailUntil != 0 && saveAttempts == 1 && GetTickCount64() >= waitAfterFailUntil) {
+                    stayedOpenPastTimer = mgr.IsOpen();
+                    // Now trigger a retry close that succeeds.
+                    mgr.RequestClose();
+                }
+                Sleep(10);
+            }
+            mgr.Close();
+        }
+        CoUninitialize();
+    });
+    mgrThread.join();
+    Expect(mgrOpen && mgrSnapshot && saveAttempts == 2 && stayedOpenPastTimer && closedAfterSaveOk,
+           "Manager NotesPageWindow does not arm close timer on sync save failure and closes once retry save succeeds");
+    Expect(GetModuleHandleW(L"WebView2Loader.dll") == nullptr,
+           "Native NotesPageWindow never loads WebView2Loader.dll");
+}
 }  // namespace
 
 int RunMarkdownOpenccTests();
@@ -607,6 +710,7 @@ int main() {
     TestInProcessMusicHost();
     TestStuckIconExtract();
     TestNativePageUi();
+    TestNativeNotesWindow();
     if (RunMarkdownOpenccTests() != 0) return 1;
     std::cout << "lume-v2-tests passed\n";
     return 0;

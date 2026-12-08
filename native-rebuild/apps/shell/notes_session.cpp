@@ -226,7 +226,7 @@ struct NotesSession::Impl {
             config.boundsChanged = [this, id = item.id](widget::Preferences bounds) { DesktopPreferences(id, bounds); };
             auto *host = &entry->window;
             ok = host->Open(instance, [this, id = item.id, host](const std::wstring &message) { Dispatch(message, id, *host); },
-                            [this, id = item.id] { DesktopClosed(id); }, options.webviewProfile, std::move(config)) && ok;
+                            [this, id = item.id] { DesktopClosed(id); }, std::move(config)) && ok;
         }
         return ok;
     }
@@ -531,7 +531,7 @@ struct NotesSession::Impl {
             [this](const std::wstring &message) {
                 Dispatch(message, "manager", page);
             },
-            [this] { Notify(); }, options.webviewProfile);
+            [this] { Notify(); });
     }
     void Shutdown() {
         if (stopped)
