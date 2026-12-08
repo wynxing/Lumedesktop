@@ -55,15 +55,14 @@
 
 ### Milestone 2：核心瘦身——彻底移除 WebView2，全原生自绘 UI
 
-- [ ] **Issue #5｜Direct2D + DirectWrite 自绘 UI 替代 WebView2 管理器、设置页与便签**（原生 UI 已完成：PR #5/#6 已合入、PR #7 进行中；内存验收未达标）
+- [ ] **Issue #5｜Direct2D + DirectWrite 自绘 UI 替代 WebView2 管理器、设置页与便签**（原生 UI 已完成：PR #5/#6/#7 已合入；内存验收未达标）
   - **分工**：`主力/开发者`（前端 UI 原生重写）
   - **内容**：废除 `webview_page_window.cpp`、`webview_process_memory.cpp`、`webview2_runtime.cpp`、WebView2 SDK 与所有前端页面 JS/HTML/CSS；基于 DirectComposition + Direct2D 实现轻量保留模式控件库（导航、卡片、虚拟滚动壁纸/歌单列表、开关/滑块、基于 `md4c` 的极简 Markdown 便签与百 KB 级紧凑繁简词表）；窗口关闭即释放 D2D 位图与页面态。
   - **验收**：进程中 0 个 `msedgewebview2.exe`（已达成）；打开设置页耗时 < 30 ms；静态壁纸+常规组件后台常驻总内存 ≤ 15 MB（当前 Session 1 `LumeShell` 静置实测 `70.1 MB`，需在 Milestone 3–4 合并共享模糊渲染、Media Foundation 壁纸与统一组件宿主后追平 ≤ 15 MB）。
 
-- [ ] **Issue #6｜原生 D3D11 + HLSL 重写 3D 歌词与音乐可视化**
-  - **分工**：`主力/开发者`
-  - **内容**：替换 `ui/music-visualizers/`（Three.js / PixiJS / React / R3F），以原生 D3D11 管线 + 预编译 HLSL 着色器 + DirectWrite 字形图集实现 3D 歌词曲线与星河粒子效果。
-  - **验收**：60/120Hz 下稳帧渲染，GPU 专用显存增量 < 20 MB，切歌无卡顿。
+- [ ] **Issue #6｜原生 D3D11 + HLSL 重写 3D 歌词与音乐可视化**（原生实现已完成：PR #8 已合入；真实音乐页 60/120Hz 播放冒烟待实测）
+  - **内容**：彻底删除原 `ui/music-visualizers/`（Three.js / PixiJS / React / R3F 等），迁移 Folia 许可至 `native-rebuild/licenses/`；实现 `core/music/visualizer_engine.{h,cpp}`、构建期预编译着色器 `lume-compile-visualizer-shaders`（`visualizer_core.hlsl`，`LumeShell.exe` `dumpbin` 无 `d3dcompiler` 运行时依赖）、固定 `1024×1024` `R8_UNORM` DirectWrite 字形图集 `DirectWriteGlyphAtlas` 与 `MusicVisualizerRenderer`，集成至 `NativePageWindow` 音乐→歌词舞台（已登记 `0x6ec` VBlank 帧驱动）。
+  - **验收**：`lume-v2-tests` / 离屏 WARP 实测通过（`gpuBytes=1159296` ≈ `1.1 MB` < `20 MB`、`nonZeroPx=9307`、连续 12 次切歌 `9–12 ms`、`ctest` `6.69–7.25s`）、探针 `134/134` 匹配；Session 1 无参数管理窗（`ready elapsedMs=0`、`dcomp=1`、`70.2 MB`）与 `--tray-only`（`38.5 MB`）无崩溃通过；真实音乐页 60/120Hz 播放稳帧尚待交互桌面实测。
 
 ### Milestone 3：渲染与壁纸管线大一统
 
