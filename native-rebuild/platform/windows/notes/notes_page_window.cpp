@@ -628,6 +628,26 @@ struct NotesPageWindow::State : std::enable_shared_from_this<State> {
         Invalidate();
     }
 
+    void RequestSaveBeforeClose() {
+        if (!hwnd || closing) return;
+        if (!ready || (!dirty && !saveInFlight)) {
+            DestroyWindow(hwnd);
+            return;
+        }
+        if (closeRequested) return;
+        closeRequested = true;
+        if (!saveInFlight && !FlushSave()) {
+            closeRequested = false;
+            Invalidate();
+            return;
+        }
+        // FlushSave() dispatches synchronously; Post() may already have destroyed the
+        // window on success or cleared closeRequested / saveInFlight on failure.
+        if (closeRequested && saveInFlight && !closing && hwnd) {
+            SetTimer(hwnd, kCloseTimer, 2500, nullptr);
+        }
+    }
+
     void Post(const std::wstring& json) {
         if (closing) return;
         try {
@@ -635,18 +655,7 @@ struct NotesPageWindow::State : std::enable_shared_from_this<State> {
             if (!j.is_object() || j.value("version", 0) != 1) return;
             const std::string type = j.value("type", std::string{});
             if (type == "notes-close") {
-                if (dirty || saveInFlight) {
-                    closeRequested = true;
-                    const bool armed = saveInFlight || FlushSave();
-                    if (!armed) {
-                        closeRequested = false;
-                        Invalidate();
-                        return;
-                    }
-                    if (hwnd) SetTimer(hwnd, kCloseTimer, 2500, nullptr);
-                } else if (hwnd) {
-                    DestroyWindow(hwnd);
-                }
+                RequestSaveBeforeClose();
                 return;
             }
             if (type == "notes-note" || type == "notes-update") {
@@ -1892,24 +1901,16 @@ struct NotesPageWindow::State : std::enable_shared_from_this<State> {
             self->Invalidate();
             return 0;
         case WM_CLOSE:
-            if (self->ready && (self->dirty || self->saveInFlight)) {
-                if (!self->closeRequested) {
-                    self->closeRequested = true;
-                    const bool armed = self->saveInFlight || self->FlushSave();
-                    if (!armed) {
-                        self->closeRequested = false;
-                        self->Invalidate();
-                        return 0;
-                    }
-                    SetTimer(hwnd, kCloseTimer, 2500, nullptr);
-                }
-                return 0;
-            }
-            DestroyWindow(hwnd);
+            self->RequestSaveBeforeClose();
             return 0;
         case WM_TIMER:
             if (wparam == kCloseTimer) {
-                DestroyWindow(hwnd);
+                KillTimer(hwnd, kCloseTimer);
+                if (self->closeRequested && !self->dirty) {
+                    DestroyWindow(hwnd);
+                } else {
+                    self->closeRequested = false;
+                }
             } else if (wparam == kSaveTimer) {
                 self->FlushSave();
             } else if (wparam == kCaretTimer && self->focus != FocusTarget::None) {
