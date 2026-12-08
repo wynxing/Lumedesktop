@@ -1,5 +1,8 @@
 #pragma once
 
+#include "core/music/melody_analysis.h"
+#include "core/music/music_preferences.h"
+#include "core/music/music_types.h"
 #include "core/ui/wallpaper_page_protocol.h"
 
 #include <cstdint>
@@ -190,6 +193,7 @@ struct MusicLyricLine {
     double endTime = 0.0;
     std::wstring fullText;
     std::wstring translation;
+    std::wstring romanization;
 };
 
 struct MusicState {
@@ -225,6 +229,12 @@ struct MusicState {
 
     std::string lyricsTrackId;
     std::vector<MusicLyricLine> lyrics;
+    music::AudioAnalysis analysis;
+    std::uint64_t stateTickMs = 0;
+    std::string melodyTrackId;
+    music::MelodyAnalysis melody;
+    music::MusicPreferences preferences;
+    std::uint64_t preferencesRevision = 0;
 };
 
 struct DiagnosticsState {
@@ -285,6 +295,8 @@ public:
     static std::wstring BuildMusicStringCommand(std::string_view action, std::string_view value);
     static std::wstring BuildMusicPlayNowCommand(std::string_view id, std::size_t index);
     static std::wstring BuildMusicTrackCommand(std::string_view action, std::string_view id, std::uint64_t session = 0);
+    static std::wstring BuildMusicPreferencesApplyCommand(std::uint64_t request, std::uint64_t revision,
+        const music::MusicPreferences& preferences);
     static std::wstring BuildMusicOnlineCommand(std::uint64_t request, std::string_view provider,
         std::string_view action, std::wstring_view query = {}, std::string_view id = {},
         bool flag = false, std::size_t offset = 0, std::size_t limit = 30);

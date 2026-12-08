@@ -220,6 +220,41 @@ target_compile_definitions(lume-native-calendar PRIVATE UNICODE _UNICODE WIN32_L
 target_link_libraries(lume-native-calendar PUBLIC lume-core PRIVATE lume-widget-ui lume-widget-material lume-window-surface d2d1 dwrite windowscodecs ole32 gdiplus user32 gdi32 uuid comctl32 imm32 shcore dwmapi shell32)
 lume_enable_native_warnings(lume-native-calendar)
 
+add_executable(lume-compile-visualizer-shaders
+  platform/windows/music/compile_visualizer_shaders.cpp
+)
+target_compile_features(lume-compile-visualizer-shaders PRIVATE cxx_std_17)
+target_compile_definitions(lume-compile-visualizer-shaders PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_link_libraries(lume-compile-visualizer-shaders PRIVATE d3dcompiler)
+lume_enable_native_warnings(lume-compile-visualizer-shaders)
+
+set(lume_visualizer_shader_header "${CMAKE_CURRENT_BINARY_DIR}/generated/visualizer_shader_bytecode.h")
+file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/generated")
+add_custom_command(
+  OUTPUT "${lume_visualizer_shader_header}"
+  COMMAND $<TARGET_FILE:lume-compile-visualizer-shaders>
+    "${CMAKE_CURRENT_SOURCE_DIR}/platform/windows/shaders/visualizer_core.hlsl"
+    "${lume_visualizer_shader_header}"
+  DEPENDS
+    lume-compile-visualizer-shaders
+    "${CMAKE_CURRENT_SOURCE_DIR}/platform/windows/shaders/visualizer_core.hlsl"
+  COMMENT "Precompiling music visualizer SM 5.0 shaders"
+  VERBATIM
+)
+
+add_library(lume-music-visualizer STATIC
+  platform/windows/music/glyph_atlas.cpp
+  platform/windows/music/visualizer_renderer.cpp
+  "${lume_visualizer_shader_header}"
+)
+target_include_directories(lume-music-visualizer
+  PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}
+  PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated"
+)
+target_compile_definitions(lume-music-visualizer PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00 WINVER=0x0A00)
+target_link_libraries(lume-music-visualizer PUBLIC lume-core PRIVATE d3d11 dxgi dwrite)
+lume_enable_native_warnings(lume-music-visualizer)
+
 add_library(lume-page-window STATIC
   platform/windows/native_page_window.cpp
   platform/windows/native_ui/native_page_model.cpp
@@ -231,6 +266,7 @@ target_compile_definitions(lume-page-window PRIVATE UNICODE _UNICODE WIN32_LEAN_
 target_compile_definitions(lume-page-window PUBLIC _WIN32_WINNT=0x0A00 WINVER=0x0A00)
 target_link_libraries(lume-page-window PRIVATE
   lume-core
+  lume-music-visualizer
   lume-window-surface
   lume-widget-ui
   lume-platform-windows

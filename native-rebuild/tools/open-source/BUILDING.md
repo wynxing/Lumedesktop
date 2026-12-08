@@ -36,7 +36,7 @@ cmake --build --preset windows-release
 - `LumeShell.exe`：主程序；`LumeLauncher.exe`：启动器
 - `LumeMinimizeHost*.exe`：辅助进程。音乐播放与图标提取在 `LumeShell.exe` 内，不再另建 `LumeMusicHost.exe`、`LumeIconHost.exe`
 - `LumeGlass.dll`：材质；`lume-mpv-stream.dll`：mpv 插件
-- `ui/assets/` 与 `ui/music-visualizers/`：原生小组件字体/图标/提示音及 3D 歌词资源；`taskbar-runtime/`：任务栏核心
+- `ui/assets/`：原生小组件字体、图标与提示音资源；`taskbar-runtime/`：任务栏核心
 
 直接运行 `LumeShell.exe` 即可启动。壁纸播放还需要 mpv：把 `mpv.exe`（及其 `d3dcompiler_43.dll`）
 放到 `build-artifacts/native-rebuild/wallpaper-runtime/`，或从已安装的 Lume 目录的 `wallpaper-runtime/` 复制。
@@ -71,7 +71,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\scripts\package-orig
 | `native-rebuild/apps/` | 各程序入口：shell（主程序）、launcher 等 |
 | `native-rebuild/core/` | 与平台无关的模型与逻辑（含 `md4c` Markdown 解析与紧凑繁简转换） |
 | `native-rebuild/platform/windows/` | Windows 实现：原生 Direct2D 窗口、壁纸、任务栏、组件、材质、音乐协议 |
-| `native-rebuild/ui/assets/` | 原生组件使用的字体、图标与提示音资源（其余 `ui/music-visualizers/` 待 Issue #6 原生替换） |
+| `native-rebuild/ui/assets/` | 原生组件使用的字体、图标与提示音资源（3D 歌词与音乐可视化已改为原生 D3D11 + HLSL + DirectWrite 字形图集渲染） |
 | `native-rebuild/vendor/` | 随附的第三方代码与运行时 |
 | `native-rebuild/tests/` | `v2` 核心单测、传统单元测试与打包脚本 |
 | `native-rebuild/packaging/` | Inno Setup 安装脚本 |

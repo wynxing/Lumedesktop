@@ -181,8 +181,8 @@ $licenses = @('dr-flac-LICENSE.txt', 'dr-flac-SOURCES.md', 'lunar-javascript-LIC
   'opencc-data-LICENSE.txt', 'opencc-data-SOURCES.md', 'opencc-js-LICENSE.txt', 'opencc-js-THIRD_PARTY_LICENSES.md')
 $musicOnlineNotices = [ordered]@{
     'ONLINE_PROVENANCE.md' = 'native-rebuild/platform/windows/music_providers/ONLINE_PROVENANCE.md'
-    'Folia-AGPL-3.0.txt' = 'native-rebuild/ui/music-visualizers/vendor/licenses/Folia-AGPL-3.0.txt'
-    'Folia-NOTICE.md' = 'native-rebuild/ui/music-visualizers/vendor/licenses/Folia-NOTICE.md'
+    'Folia-AGPL-3.0.txt' = 'native-rebuild/licenses/Folia-AGPL-3.0.txt'
+    'Folia-NOTICE.md' = 'native-rebuild/licenses/Folia-NOTICE.md'
     'FOLIA-PLAYBACK-SOURCES.md' = 'native-rebuild/platform/windows/music_providers/FOLIA-PLAYBACK-SOURCES.md'
     'NETEASE-API-LICENSE.txt' = 'native-rebuild/platform/windows/music_providers/NETEASE-API-LICENSE.txt'
     'miniz-LICENSE.txt' = 'native-rebuild/vendor/miniz/LICENSE'

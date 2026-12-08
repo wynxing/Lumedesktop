@@ -1,1 +1,0 @@
-export const usePlayerSubtitleBottomPx = hidden => hidden ? 32 : 112; export const usePlayerSubtitleYieldsToDock = () => false;

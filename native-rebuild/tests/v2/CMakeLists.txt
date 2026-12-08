@@ -1,7 +1,13 @@
-add_executable(lume-v2-tests v2_core_tests.cpp markdown_opencc_test.cpp)
-target_compile_definitions(lume-v2-tests PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+add_executable(lume-v2-tests
+  v2_core_tests.cpp
+  markdown_opencc_test.cpp
+  visualizer_engine_test.cpp
+  visualizer_renderer_test.cpp
+)
+target_compile_definitions(lume-v2-tests PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00 WINVER=0x0A00)
 target_link_libraries(lume-v2-tests PRIVATE
   lume-core
+  lume-music-visualizer
   lume-music-host-client
   lume-organizer-view
   lume-music-online
@@ -9,6 +15,8 @@ target_link_libraries(lume-v2-tests PRIVATE
   lume-notes-session
   lume-account-session
   lume-application-settings-session
+  d3d11
+  dwrite
 )
 if(MSVC)
   # Wide Chinese literals in v2_core_tests.cpp and markdown_opencc_test.cpp are

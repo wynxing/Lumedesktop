@@ -189,10 +189,10 @@ bool NativeSurface::CreateDCompChain(HWND hwnd, unsigned widthPx, unsigned heigh
     D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0,
         D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_10_0};
     HRESULT hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, flags,
-        levels, 4, D3D11_SDK_VERSION, d3dDevice_.GetAddressOf(), nullptr, nullptr);
+        levels, 4, D3D11_SDK_VERSION, d3dDevice_.GetAddressOf(), nullptr, d3dContext_.GetAddressOf());
     if (FAILED(hr)) {
         hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, flags,
-            levels, 4, D3D11_SDK_VERSION, d3dDevice_.GetAddressOf(), nullptr, nullptr);
+            levels, 4, D3D11_SDK_VERSION, d3dDevice_.GetAddressOf(), nullptr, d3dContext_.GetAddressOf());
     }
     if (FAILED(hr) || FAILED(d3dDevice_.As(&dxgiDevice_))) return false;
     if (FAILED(d2dFactory_->CreateDevice(dxgiDevice_.Get(), d2dDevice_.GetAddressOf()))) return false;
@@ -224,6 +224,10 @@ bool NativeSurface::CreateDCompChain(HWND hwnd, unsigned widthPx, unsigned heigh
         FAILED(dcompTarget_->SetRoot(dcompVisual_.Get())) ||
         FAILED(dcompDevice_->Commit())) return false;
 
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> backbuffer;
+    if (SUCCEEDED(swapChain_->GetBuffer(0, IID_PPV_ARGS(backbuffer.GetAddressOf())))) {
+        d3dDevice_->CreateRenderTargetView(backbuffer.Get(), nullptr, backbufferRtv_.GetAddressOf());
+    }
     Microsoft::WRL::ComPtr<IDXGISurface> surface;
     if (FAILED(swapChain_->GetBuffer(0, IID_PPV_ARGS(surface.GetAddressOf())))) return false;
     D2D1_BITMAP_PROPERTIES1 props = D2D1::BitmapProperties1(
@@ -282,9 +286,14 @@ void NativeSurface::Resize(unsigned widthPx, unsigned heightPx, float dpi) {
         }
         d2dContext_->SetTarget(nullptr);
         targetBitmap_.Reset();
+        backbufferRtv_.Reset();
         if (FAILED(swapChain_->ResizeBuffers(0, w, h, DXGI_FORMAT_UNKNOWN, 0))) {
             DiscardDeviceResources();
             return;
+        }
+        Microsoft::WRL::ComPtr<ID3D11Texture2D> backbuffer;
+        if (d3dDevice_ && SUCCEEDED(swapChain_->GetBuffer(0, IID_PPV_ARGS(backbuffer.GetAddressOf())))) {
+            d3dDevice_->CreateRenderTargetView(backbuffer.Get(), nullptr, backbufferRtv_.GetAddressOf());
         }
         Microsoft::WRL::ComPtr<IDXGISurface> surface;
         if (FAILED(swapChain_->GetBuffer(0, IID_PPV_ARGS(surface.GetAddressOf())))) {
@@ -321,6 +330,7 @@ void NativeSurface::DiscardDeviceResources() {
     brush_.Reset();
     if (d2dContext_) d2dContext_->SetTarget(nullptr);
     targetBitmap_.Reset();
+    backbufferRtv_.Reset();
     swapChain_.Reset();
     dcompVisual_.Reset();
     dcompTarget_.Reset();
@@ -328,6 +338,7 @@ void NativeSurface::DiscardDeviceResources() {
     d2dContext_.Reset();
     d2dDevice_.Reset();
     dxgiDevice_.Reset();
+    d3dContext_.Reset();
     d3dDevice_.Reset();
     hwndTarget_.Reset();
     usingDComp_ = false;
@@ -338,13 +349,15 @@ ID2D1RenderTarget* NativeSurface::RenderTarget() const noexcept {
     return hwndTarget_.Get();
 }
 
-bool NativeSurface::BeginDraw(const ThemePalette& palette) {
+bool NativeSurface::BeginDraw(const ThemePalette& palette, bool clearTarget) {
     auto* rt = RenderTarget();
     if (!rt) return false;
     rt->BeginDraw();
     rt->SetTransform(D2D1::Matrix3x2F::Identity());
-    rt->Clear(usingDComp_ ? palette.backdropTint :
-        D2D1::ColorF(palette.backdropTint.r, palette.backdropTint.g, palette.backdropTint.b, 1.f));
+    if (clearTarget || !usingDComp_) {
+        rt->Clear(usingDComp_ ? palette.backdropTint :
+            D2D1::ColorF(palette.backdropTint.r, palette.backdropTint.g, palette.backdropTint.b, 1.f));
+    }
     return true;
 }
 

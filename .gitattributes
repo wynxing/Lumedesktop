@@ -10,5 +10,3 @@ native-rebuild/licenses/opencc-data-LICENSE.txt -whitespace
 # upstream license text. Reproduction and package hashes cover exact bytes.
 native-rebuild/ui/vendor/notes-math/** -text -whitespace
 native-rebuild/ui/vendor/notes-editor/** -text -whitespace
-# Lumiere provenance hashes cover verbatim upstream sources and shader strings.
-native-rebuild/ui/music-visualizers/lumiere/** -text -whitespace

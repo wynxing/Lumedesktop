@@ -700,6 +700,8 @@ void TestNativeNotesWindow() {
 }  // namespace
 
 int RunMarkdownOpenccTests();
+int RunVisualizerEngineTests();
+int RunVisualizerRendererTests();
 
 int main() {
     TestSettingsCodec();
@@ -712,6 +714,8 @@ int main() {
     TestNativePageUi();
     TestNativeNotesWindow();
     if (RunMarkdownOpenccTests() != 0) return 1;
+    if (RunVisualizerEngineTests() != 0) return 1;
+    if (RunVisualizerRendererTests() != 0) return 1;
     std::cout << "lume-v2-tests passed\n";
     return 0;
 }

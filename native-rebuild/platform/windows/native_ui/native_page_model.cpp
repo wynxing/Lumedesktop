@@ -2,6 +2,8 @@
 
 #include "vendor/nlohmann/json.hpp"
 
+#include <windows.h>
+
 #include <algorithm>
 #include <cwctype>
 
@@ -475,9 +477,36 @@ bool NativePageModel::ApplyMessage(std::wstring_view jsonMessage) {
         if (json.contains("current") && json["current"].is_object()) {
             music.current = ParseTrack(json["current"]);
             if (music.duration <= 0.0) music.duration = music.current->duration;
+            if (music.lyricsTrackId != music.current->id) {
+                music.lyricsTrackId.clear();
+                music.lyrics.clear();
+            }
+            if (music.melodyTrackId != music.current->id) {
+                music.melodyTrackId.clear();
+                music.melody = {};
+            }
         } else {
             music.current.reset();
+            music.lyricsTrackId.clear();
+            music.lyrics.clear();
+            music.melodyTrackId.clear();
+            music.melody = {};
         }
+        if (json.contains("analysis") && json["analysis"].is_object()) {
+            const auto& an = json["analysis"];
+            music.analysis.energy = DoubleField(an, "energy", 0.0);
+            music.analysis.bins.fill(0.0);
+            if (an.contains("bins") && an["bins"].is_array()) {
+                const auto& arr = an["bins"];
+                const std::size_t count = std::min(arr.size(), music.analysis.bins.size());
+                for (std::size_t i = 0; i < count; ++i) {
+                    if (arr[i].is_number()) music.analysis.bins[i] = arr[i].get<double>();
+                }
+            }
+        } else if (!music.playing) {
+            music.analysis = {};
+        }
+        music.stateTickMs = GetTickCount64();
         if (json.contains("queue")) music.queue = ParseTrackList(json["queue"]);
         if (json.contains("audio") && json["audio"].is_object()) {
             music.requestedQuality = StrField(json["audio"], "requestedQuality", music.requestedQuality);
@@ -497,7 +526,42 @@ bool NativePageModel::ApplyMessage(std::wstring_view jsonMessage) {
                 entry.endTime = DoubleField(line, "endTime", 0.0);
                 entry.fullText = WideField(line, "fullText");
                 entry.translation = WideField(line, "translation");
+                entry.romanization = WideField(line, "romanization");
                 music.lyrics.push_back(std::move(entry));
+            }
+        }
+        return true;
+    }
+
+    if (type == "music-score") {
+        music.melodyTrackId = StrField(json, "trackId");
+        music.melody = {};
+        music.melody.hop = DoubleField(json, "hop", 0.02);
+        music.melody.tempo = DoubleField(json, "tempo", 0.0);
+        music.melody.start = DoubleField(json, "start", 0.0);
+        music.melody.end = DoubleField(json, "end", 0.0);
+        if (json.contains("pitch") && json["pitch"].is_array()) {
+            music.melody.pitch.reserve(json["pitch"].size());
+            for (const auto& p : json["pitch"]) {
+                if (p.is_number_unsigned()) music.melody.pitch.push_back(static_cast<std::uint16_t>(p.get<std::uint64_t>()));
+                else if (p.is_number_integer() && p.get<std::int64_t>() >= 0) music.melody.pitch.push_back(static_cast<std::uint16_t>(p.get<std::int64_t>()));
+            }
+        }
+        if (json.contains("beats") && json["beats"].is_array()) {
+            music.melody.beats.reserve(json["beats"].size());
+            for (const auto& b : json["beats"]) {
+                if (b.is_number()) music.melody.beats.push_back(b.get<double>());
+            }
+        }
+        return true;
+    }
+
+    if (type == "music-preferences-state") {
+        music.preferencesRevision = UintField(json, "revision", music.preferencesRevision);
+        if (json.contains("preferences") && json["preferences"].is_object()) {
+            music::MusicPreferences parsed;
+            if (music::DecodeMusicPreferences(json["preferences"], parsed)) {
+                music.preferences = std::move(parsed);
             }
         }
         return true;
@@ -665,6 +729,19 @@ std::wstring NativePageModel::BuildMusicTrackCommand(std::string_view action, st
     Json j{{"version", 1}, {"scope", "music"}, {"action", action}, {"id", id}};
     if (session > 0) j["session"] = session;
     return Utf8ToWide(j.dump());
+}
+
+std::wstring NativePageModel::BuildMusicPreferencesApplyCommand(std::uint64_t request,
+    std::uint64_t revision, const music::MusicPreferences& preferences) {
+    const Json payload{
+        {"version", 1},
+        {"scope", "music-preferences"},
+        {"action", "apply"},
+        {"request", std::max<std::uint64_t>(1, request)},
+        {"revision", revision},
+        {"preferences", music::EncodeMusicPreferences(preferences)},
+    };
+    return Utf8ToWide(payload.dump(-1, ' ', true));
 }
 
 std::wstring NativePageModel::BuildMusicOnlineCommand(std::uint64_t request, std::string_view provider,
