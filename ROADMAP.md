@@ -55,10 +55,10 @@
 
 ### Milestone 2：核心瘦身——彻底移除 WebView2，全原生自绘 UI
 
-- [x] **Issue #5｜Direct2D + DirectWrite 自绘 UI 替代 WebView2 管理器、设置页与便签**（PR #5、#6、#7）
+- [ ] **Issue #5｜Direct2D + DirectWrite 自绘 UI 替代 WebView2 管理器、设置页与便签**（原生 UI 已完成：PR #5/#6 已合入、PR #7 进行中；内存验收未达标）
   - **分工**：`主力/开发者`（前端 UI 原生重写）
   - **内容**：废除 `webview_page_window.cpp`、`webview_process_memory.cpp`、`webview2_runtime.cpp`、WebView2 SDK 与所有前端页面 JS/HTML/CSS；基于 DirectComposition + Direct2D 实现轻量保留模式控件库（导航、卡片、虚拟滚动壁纸/歌单列表、开关/滑块、基于 `md4c` 的极简 Markdown 便签与百 KB 级紧凑繁简词表）；窗口关闭即释放 D2D 位图与页面态。
-  - **验收**：进程中 0 个 `msedgewebview2.exe`；打开设置页耗时 < 30 ms；静态壁纸+常规组件后台常驻总内存 ≤ 15 MB。
+  - **验收**：进程中 0 个 `msedgewebview2.exe`（已达成）；打开设置页耗时 < 30 ms；静态壁纸+常规组件后台常驻总内存 ≤ 15 MB（当前 Session 1 `LumeShell` 静置实测 `70.1 MB`，需在 Milestone 3–4 合并共享模糊渲染、Media Foundation 壁纸与统一组件宿主后追平 ≤ 15 MB）。
 
 - [ ] **Issue #6｜原生 D3D11 + HLSL 重写 3D 歌词与音乐可视化**
   - **分工**：`主力/开发者`

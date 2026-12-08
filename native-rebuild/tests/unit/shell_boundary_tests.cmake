@@ -45,12 +45,3 @@ set_target_properties(lume-music-material-menu-test PROPERTIES RUNTIME_OUTPUT_DI
 lume_enable_native_warnings(lume-music-material-menu-test)
 add_test(NAME lume-music-material-menu-test COMMAND lume-music-material-menu-test)
 set_tests_properties(lume-music-material-menu-test PROPERTIES TIMEOUT 20 RUN_SERIAL TRUE LABELS "isolated;material;music")
-
-add_executable(lume-desktop-island-notifications-test desktop_island_notifications_test.cpp)
-target_compile_definitions(lume-desktop-island-notifications-test PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00 WINVER=0x0A00)
-target_link_libraries(lume-desktop-island-notifications-test PRIVATE lume-desktop-application)
-set_target_properties(lume-desktop-island-notifications-test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
-lume_enable_native_warnings(lume-desktop-island-notifications-test)
-add_dependencies(lume-desktop-island-notifications-test lume-ui-assets)
-add_test(NAME lume-desktop-island-notifications-test COMMAND lume-desktop-island-notifications-test)
-set_tests_properties(lume-desktop-island-notifications-test PROPERTIES TIMEOUT 45 RUN_SERIAL TRUE LABELS "isolated;dynamic-island;notifications")

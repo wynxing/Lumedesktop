@@ -23,7 +23,7 @@ class NotesPageWindow final {
     NotesPageWindow(const NotesPageWindow &) = delete;
     NotesPageWindow &operator=(const NotesPageWindow &) = delete;
     // Creates the window, or restores and focuses an open one.
-    bool Open(HINSTANCE, MessageHandler, std::function<void()> closed, const std::wstring &profile = {}, NotesPageOptions options = {});
+    bool Open(HINSTANCE, MessageHandler, std::function<void()> closed, NotesPageOptions options = {});
     void Configure(const widget::Preferences &);
     widget::Preferences Bounds() const;
     // Asks the window to finish saving, then closes. Save failure keeps it open.

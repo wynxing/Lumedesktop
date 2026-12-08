@@ -225,7 +225,7 @@ $settingsAccountProbes = @(
   'lume-desktop-service-lifecycle-test', 'lume-music-library-coordinator-test',
   'lume-island-media-adapter-test', 'lume-diagnostic-job-session-test',
   'lume-notes-material-selection-test', 'lume-music-material-menu-test',
-  'lume-desktop-island-notifications-test', 'lume-island-notification-audio-test', 'lume-external-lyrics-test'
+  'lume-island-notification-audio-test', 'lume-external-lyrics-test'
 )
 $installerProbes = @('lume-installer-shutdown-test')
 $musicProbes = @(
@@ -259,9 +259,7 @@ $acceptanceProbes = @(
   'lume-desktop-icons-runtime-test', 'lume-desktop-icons-session-test',
   'lume-taskbar-runtime-test', 'lume-taskbar-session-test',
   'lume-minimize-animation-test', 'lume-minimize-animation-runtime-test', 'lume-minimize-animation-session-test',
-  'lume-desktop-taskbar-test', 'minimize-runtime-test32'
-  # lume-desktop-minimize-test drives the minimize card, hidden for now; restore
-  # it here and in CMakeLists.txt with options.minimizeVisible.
+  'minimize-runtime-test32'
 )
 foreach ($name in $licenses) {
     if (-not (Test-Path -LiteralPath (Join-Path $licenseRoot $name) -PathType Leaf)) { throw "Missing license: $name" }

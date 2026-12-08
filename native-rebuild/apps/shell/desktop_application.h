@@ -74,7 +74,6 @@ struct DesktopApplicationOptions {
     // Test-only; ignored unless verification is enabled.
     std::function<bool()> verificationReminderAllowed;
     bool verification=false;
-    std::wstring readyScript;
     std::function<void(const std::wstring&)> onMessage;
 };
 class DesktopApplication final {

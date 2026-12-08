@@ -13,16 +13,10 @@
 | CMake | 3.25 或更高（官方用 4.3.2） | |
 | Ninja | 1.13.2 | 或使用 Build Tools 自带的 Ninja |
 | PowerShell | Windows PowerShell 5.1 或 PowerShell 7 | 构建材质 DLL、打包脚本 |
-| Node.js | 24.x（官方用 24.15.0） | 只用于运行界面测试和重新生成音乐特效包（可选） |
 | Inno Setup | 6.x | 只用于生成安装程序（可选） |
 | innounp | 任意版本 | 打包脚本用它解开安装包做校验（可选） |
 
-首次配置时 CMake 会从 nuget.org 下载固定版本的 WebView2 SDK（1.0.2903.40，校验 SHA-256），
-需要能访问网络；下载后缓存在 `build-artifacts/dependencies/`。如果代理或防火墙导致下载失败
-（例如报 `SSL peer certificate ... was not OK`），可以手动下载
-`https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/1.0.2903.40/microsoft.web.webview2.1.0.2903.40.nupkg`，
-改名为 `sdk.zip` 放到 `build-artifacts/dependencies/webview2-1.0.2903.40/`，CMake 会校验它的 SHA-256。
-客户端界面使用的第三方源码与资源随仓库提供。在线音乐运行库另有固定版本的 npm 依赖；生成包含该运行库的安装包时，还需要访问 npm、Node.js 下载站以及锁文件记录的上游地址。
+构建纯本地执行，不下载 WebView2 SDK 或 Node.js 运行时；所有设置页、音乐库、壁纸页与 Markdown 便签界面均由原生 DirectComposition / Direct2D / DirectWrite 渲染。
 
 ## 2. 编译
 
@@ -42,7 +36,7 @@ cmake --build --preset windows-release
 - `LumeShell.exe`：主程序；`LumeLauncher.exe`：启动器
 - `LumeMinimizeHost*.exe`：辅助进程。音乐播放与图标提取在 `LumeShell.exe` 内，不再另建 `LumeMusicHost.exe`、`LumeIconHost.exe`
 - `LumeGlass.dll`：材质；`lume-mpv-stream.dll`：mpv 插件
-- `ui/`：界面网页资源；`taskbar-runtime/`：任务栏核心
+- `ui/assets/` 与 `ui/music-visualizers/`：原生小组件字体/图标/提示音及 3D 歌词资源；`taskbar-runtime/`：任务栏核心
 
 直接运行 `LumeShell.exe` 即可启动。壁纸播放还需要 mpv：把 `mpv.exe`（及其 `d3dcompiler_43.dll`）
 放到 `build-artifacts/native-rebuild/wallpaper-runtime/`，或从已安装的 Lume 目录的 `wallpaper-runtime/` 复制。
@@ -53,13 +47,7 @@ cmake --build --preset windows-release
 ctest --preset windows-release
 ```
 
-界面测试（在 `native-rebuild/ui/` 下）：
-
-```bat
-node --test tests/
-```
-
-部分测试依赖桌面环境（真实窗口、显卡、Edge），在无桌面的环境中会失败或跳过。
+部分测试依赖真实桌面会话与显卡硬件（DirectComposition / LumeGlass），在无桌面会话中会回落或跳过。
 
 ## 4. 生成安装程序（可选）
 
@@ -76,29 +64,15 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\scripts\package-orig
   -IncludeWallpaperValidationRuntime -WallpaperValidationOnly -VerificationMode Quick -OutputDirectory <输出目录>
 ```
 
-## 5. 重新生成音乐特效包（可选）
-
-`native-rebuild/ui/music-visualizers/vendor/`、`ui/music-effects/reference/` 等目录里的 `.js`
-是由同目录 `source/` 下的原始源码用 esbuild 0.25.12 生成的，生成脚本在 `native-rebuild/ui/tools/`。
-直接使用已生成的文件即可构建；要修改特效时：
-
-```bat
-set LUME_ESBUILD_PATH=<esbuild 0.25.12 的 node_modules/esbuild 目录>
-node tools/extract-music-3d.mjs
-node tools/extract-music-3d.mjs --check
-```
-
-各目录的 `manifest.json` 记录了所有输入和输出的 SHA-256，`--check` 会逐字节核对。
-
-## 6. 目录结构
+## 5. 目录结构
 
 | 目录 | 内容 |
 |---|---|
-| `native-rebuild/apps/` | 各程序入口：shell（主程序）、launcher、music-host 等 |
-| `native-rebuild/core/` | 与平台无关的模型与逻辑 |
-| `native-rebuild/platform/windows/` | Windows 实现：窗口、壁纸、任务栏、组件、材质、音乐协议 |
-| `native-rebuild/ui/` | 设置与音乐界面（WebView2 页面，原生 ES 模块，无需打包） |
+| `native-rebuild/apps/` | 各程序入口：shell（主程序）、launcher 等 |
+| `native-rebuild/core/` | 与平台无关的模型与逻辑（含 `md4c` Markdown 解析与紧凑繁简转换） |
+| `native-rebuild/platform/windows/` | Windows 实现：原生 Direct2D 窗口、壁纸、任务栏、组件、材质、音乐协议 |
+| `native-rebuild/ui/assets/` | 原生组件使用的字体、图标与提示音资源（其余 `ui/music-visualizers/` 待 Issue #6 原生替换） |
 | `native-rebuild/vendor/` | 随附的第三方代码与运行时 |
-| `native-rebuild/tests/` | 单元测试与打包脚本 |
+| `native-rebuild/tests/` | `v2` 核心单测、传统单元测试与打包脚本 |
 | `native-rebuild/packaging/` | Inno Setup 安装脚本 |
 | `native-rebuild/cmake/` | CMake 模块 |

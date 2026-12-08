@@ -140,16 +140,37 @@ std::vector<std::string> SplitUtf8Chunks(const std::string& utf8, std::size_t ma
     return chunks;
 }
 
-// Toggles the N-th markdown task line (`- [ ]` <-> `- [x]`) directly in UTF-8 body.
+// Toggles the N-th markdown task line (`- [ ]` <-> `- [x]`) directly in UTF-8 body,
+// skipping fenced code blocks so examples inside ``` or ~~~ do not shift task indices.
 bool ToggleTaskInBody(std::string& utf8Body, std::size_t targetTaskIndex) {
     std::size_t pos = 0;
     std::size_t taskIdx = 0;
+    bool inFence = false;
+    char fenceChar = 0;
+    std::size_t fenceLen = 0;
     while (pos <= utf8Body.size()) {
         std::size_t eol = utf8Body.find('\n', pos);
         if (eol == std::string::npos) eol = utf8Body.size();
         std::size_t scan = pos;
         while (scan < eol && (utf8Body[scan] == ' ' || utf8Body[scan] == '\t')) ++scan;
-        if (scan + 5 <= eol &&
+        if (scan + 3 <= eol && (utf8Body[scan] == '`' || utf8Body[scan] == '~')) {
+            const char ch = utf8Body[scan];
+            std::size_t run = 0;
+            while (scan + run < eol && utf8Body[scan + run] == ch) ++run;
+            if (run >= 3) {
+                if (!inFence) {
+                    inFence = true;
+                    fenceChar = ch;
+                    fenceLen = run;
+                } else if (ch == fenceChar && run >= fenceLen) {
+                    inFence = false;
+                }
+                if (eol >= utf8Body.size()) break;
+                pos = eol + 1;
+                continue;
+            }
+        }
+        if (!inFence && scan + 5 <= eol &&
             (utf8Body[scan] == '-' || utf8Body[scan] == '*' || utf8Body[scan] == '+') &&
             utf8Body[scan + 1] == ' ' && utf8Body[scan + 2] == '[' &&
             (utf8Body[scan + 3] == ' ' || utf8Body[scan + 3] == 'x' || utf8Body[scan + 3] == 'X') &&
@@ -378,7 +399,10 @@ struct NotesPageWindow::State : std::enable_shared_from_this<State> {
     bool pinnedActive = false;
     bool conflict = false;
     bool dirty = false;
+    bool editedDuringSave = false;
     bool saveInFlight = false;
+    std::string pendingAction;
+    std::string pendingActionId;
     std::string loadStatus;
     std::string errorCode;
     std::wstring noticeText;
@@ -523,6 +547,7 @@ struct NotesPageWindow::State : std::enable_shared_from_this<State> {
 
     void MarkDirtyAndScheduleSave() {
         dirty = true;
+        if (saveInFlight) editedDuringSave = true;
         previewDirty = true;
         editorLayout.Reset();
         noticeText = Tr(L"未保存", L"Unsaved");
@@ -541,7 +566,7 @@ struct NotesPageWindow::State : std::enable_shared_from_this<State> {
         const auto chunks = SplitUtf8Chunks(bodyUtf8, kMaxChunkBytes);
         const int count = static_cast<int>(chunks.size());
         saveInFlight = true;
-        dirty = false;
+        editedDuringSave = false;
         noticeText = Tr(L"正在保存…", L"Saving…");
         for (int i = 0; i < count; ++i) {
             nlohmann::json cmd{
@@ -610,9 +635,14 @@ struct NotesPageWindow::State : std::enable_shared_from_this<State> {
             if (!j.is_object() || j.value("version", 0) != 1) return;
             const std::string type = j.value("type", std::string{});
             if (type == "notes-close") {
-                if (dirty) {
+                if (dirty || saveInFlight) {
                     closeRequested = true;
-                    FlushSave();
+                    const bool armed = saveInFlight || FlushSave();
+                    if (!armed) {
+                        closeRequested = false;
+                        Invalidate();
+                        return;
+                    }
                     if (hwnd) SetTimer(hwnd, kCloseTimer, 2500, nullptr);
                 } else if (hwnd) {
                     DestroyWindow(hwnd);
@@ -664,18 +694,36 @@ struct NotesPageWindow::State : std::enable_shared_from_this<State> {
                     saveInFlight = false;
                     if (!savedId.empty() && savedId == activeId) {
                         if (saved) {
+                            dirty = editedDuringSave;
+                            editedDuringSave = false;
                             for (const auto& n : notes) {
                                 if (n.id == activeId) {
                                     baseUpdatedAt = n.updatedAt;
                                     break;
                                 }
                             }
-                            noticeText = Tr(L"已保存", L"Saved");
-                            if (closeRequested && !dirty && hwnd) {
-                                DestroyWindow(hwnd);
-                                return;
+                            if (dirty) {
+                                noticeText = Tr(L"未保存", L"Unsaved");
+                                if (hwnd) SetTimer(hwnd, kSaveTimer, 700, nullptr);
+                            } else {
+                                noticeText = Tr(L"已保存", L"Saved");
+                                if (closeRequested && hwnd) {
+                                    KillTimer(hwnd, kCloseTimer);
+                                    DestroyWindow(hwnd);
+                                    return;
+                                }
+                                if (!pendingAction.empty()) {
+                                    const std::string act = std::move(pendingAction);
+                                    const std::string target = std::move(pendingActionId);
+                                    pendingAction.clear();
+                                    pendingActionId.clear();
+                                    if (act == "create") SendSimpleAction("create");
+                                    else if (act == "open" && !target.empty()) SendIdAction("open", target);
+                                }
                             }
                         } else {
+                            dirty = true;
+                            editedDuringSave = false;
                             if (errorCode == "conflict") {
                                 conflict = true;
                                 noticeText = Tr(L"存在内容冲突", L"Edit conflict");
@@ -683,7 +731,16 @@ struct NotesPageWindow::State : std::enable_shared_from_this<State> {
                                 noticeText = Tr(L"保存失败", L"Save failed");
                             }
                             closeRequested = false;
+                            pendingAction.clear();
+                            pendingActionId.clear();
+                            if (hwnd) KillTimer(hwnd, kCloseTimer);
                         }
+                    } else if (!saved) {
+                        dirty = true;
+                        closeRequested = false;
+                        pendingAction.clear();
+                        pendingActionId.clear();
+                        if (hwnd) KillTimer(hwnd, kCloseTimer);
                     }
                 }
                 // Pick initial note automatically once state arrives.
@@ -1150,7 +1207,15 @@ struct NotesPageWindow::State : std::enable_shared_from_this<State> {
         newBtn.primary = true;
         newBtn.cornerRadius = 7.f;
         newBtn.onClick = [this] {
-            if (dirty) FlushSave();
+            if (dirty || saveInFlight) {
+                pendingAction = "create";
+                pendingActionId.clear();
+                if (!saveInFlight && !FlushSave()) {
+                    pendingAction.clear();
+                    Invalidate();
+                }
+                return;
+            }
             SendSimpleAction("create");
         };
         surface.DrawControl(newBtn, p, ui);
@@ -1219,7 +1284,16 @@ struct NotesPageWindow::State : std::enable_shared_from_this<State> {
             rowCtrl.cornerRadius = 8.f;
             rowCtrl.onClick = [this, targetId = item->id] {
                 if (targetId == activeId) return;
-                if (dirty) FlushSave();
+                if (dirty || saveInFlight) {
+                    pendingAction = "open";
+                    pendingActionId = targetId;
+                    if (!saveInFlight && !FlushSave()) {
+                        pendingAction.clear();
+                        pendingActionId.clear();
+                        Invalidate();
+                    }
+                    return;
+                }
                 SendIdAction("open", targetId);
             };
             const auto rowBg = selected ? D2D1::ColorF(p.accent.r, p.accent.g, p.accent.b, 0.22f)
@@ -1248,7 +1322,10 @@ struct NotesPageWindow::State : std::enable_shared_from_this<State> {
         using namespace native_ui;
         surface.FillRounded(rect, 8.f, p.controlBg);
         surface.StrokeRounded(rect, 8.f, focused ? p.accent : p.border, focused ? 1.5f : 1.f);
-        const std::wstring display = ed.text + (focused ? imeComposition : std::wstring{});
+        const std::size_t cur = std::min(ed.cursor, ed.text.size());
+        const std::wstring display = focused
+            ? (ed.text.substr(0, cur) + imeComposition + ed.text.substr(cur))
+            : ed.text;
         const float sizeDip = bold ? 16.f : 13.f;
         const UiRect textArea{rect.x + 10.f, rect.y + (rect.h - sizeDip * 1.35f) * 0.5f, std::max(10.f, rect.w - 20.f), sizeDip * 1.4f};
         if (display.empty()) {
@@ -1815,10 +1892,17 @@ struct NotesPageWindow::State : std::enable_shared_from_this<State> {
             self->Invalidate();
             return 0;
         case WM_CLOSE:
-            if (self->ready && self->dirty && !self->closeRequested) {
-                self->closeRequested = true;
-                self->FlushSave();
-                SetTimer(hwnd, kCloseTimer, 2500, nullptr);
+            if (self->ready && (self->dirty || self->saveInFlight)) {
+                if (!self->closeRequested) {
+                    self->closeRequested = true;
+                    const bool armed = self->saveInFlight || self->FlushSave();
+                    if (!armed) {
+                        self->closeRequested = false;
+                        self->Invalidate();
+                        return 0;
+                    }
+                    SetTimer(hwnd, kCloseTimer, 2500, nullptr);
+                }
                 return 0;
             }
             DestroyWindow(hwnd);
@@ -1858,7 +1942,7 @@ NotesPageWindow::NotesPageWindow() = default;
 NotesPageWindow::~NotesPageWindow() { Close(); }
 
 bool NotesPageWindow::Open(HINSTANCE instance, MessageHandler onMessage, std::function<void()> closed,
-                           const std::wstring&, NotesPageOptions options) {
+                           NotesPageOptions options) {
     if (IsOpen()) {
         const auto hwnd = state_->hwnd;
         ShowWindow(hwnd, IsIconic(hwnd) ? SW_RESTORE : SW_SHOW);
@@ -1956,6 +2040,7 @@ void NotesPageWindow::RequestClose() {
 void NotesPageWindow::CancelClose() {
     if (!IsOpen()) return;
     state_->closeRequested = false;
+    KillTimer(state_->hwnd, kCloseTimer);
     MSG message{};
     while (PeekMessageW(&message, state_->hwnd, WM_CLOSE, WM_CLOSE, PM_REMOVE)) {}
 }

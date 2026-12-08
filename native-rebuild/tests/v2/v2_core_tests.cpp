@@ -621,7 +621,7 @@ void TestNativeNotesWindow() {
                     win.RequestClose();
                 }
             },
-            [&] { closedCalled = true; }, L"", std::move(opts));
+            [&] { closedCalled = true; }, std::move(opts));
         if (openOk) {
             MSG msg{};
             const ULONGLONG deadline = GetTickCount64() + 1500;
@@ -639,6 +639,51 @@ void TestNativeNotesWindow() {
     notesThread.join();
     Expect(openOk && gotSnapshot && closedCalled,
            "NotesPageWindow opens natively without WebView2, emits snapshot, renders markdown, and closes cleanly");
+
+    // Verify manager window + dirty save failure preserves edits & prevents premature close
+    bool mgrOpen = false;
+    bool mgrSnapshot = false;
+    bool sawSaveAttempt = false;
+    bool stayedOpenOnSaveFail = false;
+    std::thread mgrThread([&] {
+        CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+        lume::platform::windows::NotesPageWindow mgr;
+        mgrOpen = mgr.Open(GetModuleHandleW(nullptr),
+            [&](const std::wstring& msg) {
+                if (msg.find(L"\"snapshot\"") != std::wstring::npos) {
+                    mgrSnapshot = true;
+                    mgr.Post(LR"({"version":1,"type":"notes-state","enabled":true,"running":true,"windowOpen":true,"locked":false,"material":"frosted-glass","loadStatus":"fresh","error":"","pinnedId":"","desktopIds":[],"notes":[{"id":"n-mgr","title":"Doc","preview":"Item","createdAt":1,"updatedAt":2,"chars":4,"bytes":4}],"result":"snapshot","savedId":"","saved":false})");
+                    mgr.Post(LR"({"version":1,"type":"notes-note","id":"n-mgr","title":"Doc","body":"Item","createdAt":1,"updatedAt":2})");
+                    SendMessageW(mgr.Handle(), WM_CHAR, L'!', 0);
+                    mgr.RequestClose();
+                } else if (msg.find(L"\"save\"") != std::wstring::npos) {
+                    sawSaveAttempt = true;
+                    mgr.Post(LR"({"version":1,"type":"notes-state","enabled":true,"running":true,"windowOpen":true,"locked":false,"material":"frosted-glass","loadStatus":"loaded","error":"save","pinnedId":"","desktopIds":[],"notes":[{"id":"n-mgr","title":"Doc","preview":"Item","createdAt":1,"updatedAt":2,"chars":4,"bytes":4}],"result":"saved","savedId":"n-mgr","saved":false})");
+                }
+            },
+            [] {});
+        if (mgrOpen) {
+            MSG msg{};
+            const ULONGLONG deadline = GetTickCount64() + 800;
+            while (mgr.IsOpen() && GetTickCount64() < deadline) {
+                while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+                    TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+                if (sawSaveAttempt) {
+                    stayedOpenOnSaveFail = mgr.IsOpen();
+                    mgr.CancelClose();
+                    break;
+                }
+                Sleep(5);
+            }
+            mgr.Close();
+        }
+        CoUninitialize();
+    });
+    mgrThread.join();
+    Expect(mgrOpen && mgrSnapshot && sawSaveAttempt && stayedOpenOnSaveFail,
+           "Manager NotesPageWindow preserves dirty edits and stays open on save failure");
     Expect(GetModuleHandleW(L"WebView2Loader.dll") == nullptr,
            "Native NotesPageWindow never loads WebView2Loader.dll");
 }

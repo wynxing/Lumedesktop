@@ -26,8 +26,8 @@ namespace lume::platform::windows {
 namespace {
 
 constexpr const wchar_t* kClassName = lume::window_ids::ManagerClass;
-constexpr UINT kPageCommandMessage = WM_APP + 1;
-constexpr UINT kImageReadyMessage = WM_APP + 2;
+constexpr UINT kPageCommandMessage = WM_APP + 0x6ea;
+constexpr UINT kImageReadyMessage = WM_APP + 0x6eb;
 constexpr UINT kRenderTickTimer = 1;
 constexpr DWORD kDwmUseImmersiveDarkMode = 20;
 constexpr DWORD kDwmWindowCornerPreference = 33;

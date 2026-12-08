@@ -49,7 +49,7 @@ struct NotesPageWindow::State { FakeWindow fake; };
 NotesPageWindow::NotesPageWindow() : state_(std::make_shared<State>()) {}
 NotesPageWindow::~NotesPageWindow() { Close(); }
 bool NotesPageWindow::Open(HINSTANCE instance, MessageHandler, std::function<void()> closed,
-    const std::wstring&, NotesPageOptions options) {
+    NotesPageOptions options) {
     state_->fake.options = std::move(options); state_->fake.closed = std::move(closed);
     if (state_->fake.handle) return true;
     const auto handle = CreateWindowExW(0,L"STATIC",L"notes-material-fixture",0,0,0,0,0,

@@ -10,14 +10,7 @@
 #
 # value        scope     file
 1            shared    platform/windows/lume_window_ids.h
-21           local     platform/windows/webview_page_window.cpp
-22           local     platform/windows/webview_page_window.cpp
-23           local     platform/windows/webview_page_window.cpp
-24           local     platform/windows/webview_page_window.cpp
-25           local     platform/windows/webview_page_window.cpp
-26           local     platform/windows/webview_page_window.cpp
-27           local     platform/windows/webview_page_window.cpp
-28           local     platform/windows/webview_page_window.cpp
+23           local     platform/windows/minimize_animation/dock_genie_packet.h
 41           local     platform/windows/application_tray.cpp
 42           shared    platform/windows/lume_window_ids.h
 43           shared    platform/windows/lume_window_ids.h
@@ -49,6 +42,7 @@
 0x5a0        shared    platform/windows/material/material_api.h
 0x620        local     platform/windows/widget_ui/native_widget_window.h
 0x6a4        shared    platform/windows/widget_ui/widget_snap_protocol.h
+0x6a5        reserved  platform/windows/widget_ui/widget_snap_protocol.h
 0x6b1        local     apps/shell/organizer_session.cpp
 0x6c1        local     platform/windows/organizer/desktop_organizer_source.cpp
 0x6c2        local     platform/windows/organizer/desktop_organizer_source.cpp
@@ -62,17 +56,23 @@
 0x6e3        local     platform/windows/dynamic_island/island_window.cpp
 0x6e4        local     platform/windows/dynamic_island/island_window.cpp
 0x6e5        local     platform/windows/dynamic_island/island_window.cpp
-0x6f1        local     platform/windows/calendar/todo_sheet_window.cpp
-0x6f5        local     platform/windows/control_center/control_center_window.cpp
+0x6e6        local     platform/windows/dynamic_island/island_window.cpp
+0x6e7        local     platform/windows/dynamic_island/island_window.cpp
+0x6ea        local     platform/windows/native_page_window.cpp
+0x6eb        local     platform/windows/native_page_window.cpp
 0x6f6        local     platform/windows/control_center/control_center_window.cpp
-0x6f7        local     platform/windows/control_center/control_center_window.cpp
+0x6f8        local     platform/windows/control_center/control_center_window.cpp
+0x6f9        local     platform/windows/control_center/control_center_window.cpp
+0x6fa        local     platform/windows/control_center/control_center_window.cpp
 0x7a1        local     platform/windows/dock/launchpad_window.cpp
 0x7a2        local     platform/windows/dock/launchpad_window.cpp
 0x7a5        local     platform/windows/dock/launchpad_window.cpp
 0x7a6        local     platform/windows/dock/launchpad_window.cpp
 0x7b1        local     apps/shell/dock_session.cpp
 0x7b5        local     apps/shell/dock_session.cpp
+0x7b6        local     apps/shell/dock_session.cpp
+0x7b7        local     apps/shell/dock_session.cpp
 0x7c1        local     platform/windows/dock/dock_window.cpp
 0x7c2        local     platform/windows/dock/dock_desktop_layer.h
+0x7c3        local     platform/windows/dock/dock_window.cpp
 0x7d1        local     platform/windows/widget_ui/desktop_level.h
-0x6a5        reserved  platform/windows/widget_ui/widget_snap_protocol.h
