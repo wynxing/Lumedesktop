@@ -146,8 +146,9 @@ void TestD3D11VisualizerPipeline() {
             1.2 + f * 0.016, 0.016f, true, audio, prefs, true, clearZero),
             "render 3d + star-river frame");
     }
-    ExpectR(renderer.LastRenderedParticleCount() == lume::music::kVisualizerParticleCount,
-        "particle count rendered");
+    ExpectR(renderer.LastRenderedParticleCount() ==
+            static_cast<unsigned>(lume::music::kVisualizerStarCount),
+        "star-river particle count rendered");
     ExpectR(renderer.LastRenderedGlyphCount() > 15,
         "glyph quads rasterized and submitted to D3D11");
 
