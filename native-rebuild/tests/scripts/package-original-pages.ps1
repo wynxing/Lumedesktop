@@ -1,4 +1,4 @@
-﻿param(
+param(
     [switch]$IncludeWallpaperValidationRuntime,
     [string]$WallpaperRuntimeRoot = '',
     [switch]$WallpaperValidationOnly,
@@ -214,7 +214,6 @@ $settingsAccountProbes = @(
   'lume-organizer-motion-test', 'lume-widget-menu-native-test',
   'lume-dock-application-layer-test',
   'lume-launchpad-collection-test',
-  'lume-diagnostics-collector-test',
   'lume-application-settings-protocol-test', 'lume-application-settings-service-test',
   'lume-application-settings-update-test', 'lume-application-settings-file-test', 'lume-application-settings-session-test',
   'lume-account-security-test', 'lume-account-jwt-test', 'lume-account-storage-test', 'lume-account-avatar-test',
