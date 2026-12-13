@@ -1438,7 +1438,7 @@ bool MpvProcessController::EnsurePlayback(std::uint64_t id, bool paused) {
     if (now - player->progressAt < kPlaybackStallMs) return true;
     // A short loop can land on the same timestamp on successive two-second
     // polls. Re-sample out of phase before treating that alias as a freeze.
-    BriefWait(player->host, player.process.Get(), 137);
+    BriefWait(player->host, player->process.Get(), 137);
     Json confirmed;
     if (!impl_->Request(*player, Json::array({"get_property", "time-pos"}), &confirmed)) return false;
     if (confirmed.is_number() && std::isfinite(confirmed.get<double>()) &&
