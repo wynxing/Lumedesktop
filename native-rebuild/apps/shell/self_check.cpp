@@ -1,4 +1,5 @@
 #include "apps/shell/self_check.h"
+#include "platform/windows/mpv_process_controller.h"
 #include "platform/windows/text_util.h"
 #include "platform/windows/taskbar/taskbar_frameworks.h"
 
@@ -109,6 +110,12 @@ SelfCheck Runtime(const fs::path& install) {
 }
 
 SelfCheck Wallpaper(const fs::path& install) {
+    if (lume::platform::windows::MpvProcessController::NativeVideoSupported()) {
+        std::error_code ec;
+        const bool hasFallback = fs::is_regular_file(install / L"wallpaper-runtime\\mpv.exe", ec);
+        return SelfCheck{"wallpaper", CheckStatus::Ok, "动态壁纸播放器",
+            hasFallback ? "原生 Media Foundation 硬解就绪（已带 mpv 可选兜底）" : "原生 Media Foundation 硬解就绪", {}};
+    }
     SelfCheck check{"wallpaper", CheckStatus::Ok, "动态壁纸播放器", "mpv 与解密插件齐全", {}};
     std::vector<std::string> missing;
     for (const auto* name : {L"wallpaper-runtime\\mpv.exe", L"wallpaper-runtime\\lume-mpv-stream.dll", L"wallpaper-runtime\\d3dcompiler_43.dll"}) {
@@ -370,8 +377,10 @@ nlohmann::json SelfChecksJson(const std::vector<SelfCheck>& checks) {
 
 std::string SelfCheckSignature(const std::vector<SelfCheck>& checks) {
     std::string text;
-    for (const auto& check : checks)
-        if (check.status == CheckStatus::Problem) text += check.id + ":" + check.detail + "\n";
+    for (const auto& check : checks) {
+        if (!text.empty()) text += '|';
+        text += check.id + ":" + CheckStatusName(check.status) + ":" + check.detail;
+    }
     return text;
 }
-}  // namespace lume::shell
+}
