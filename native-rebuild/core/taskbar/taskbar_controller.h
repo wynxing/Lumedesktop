@@ -32,6 +32,8 @@ public:
     // the same verified core's normal shutdown path, and reports failure honestly.
     virtual Error StopCore(bool recoverPreviousProcess) = 0;
     virtual std::uintptr_t ExitSignal() const { return 0; }
+    virtual std::uintptr_t StatusSignal() const { return 0; }
+    virtual void AcknowledgeStatusSignal() {}
 };
 class Controller final {
 public:

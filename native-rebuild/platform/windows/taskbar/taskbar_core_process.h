@@ -58,6 +58,8 @@ public:
     taskbar::TransparencyStatus Transparency() const;
     bool ReloadResolved() const;
     std::uintptr_t ExitSignal() const;
+    std::uintptr_t StatusSignal() const;
+    void AcknowledgeStatusSignal();
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;

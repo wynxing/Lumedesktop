@@ -26,6 +26,8 @@ public:
     bool CoreReloadResolved() const override;
     taskbar::Error StopCore(bool recoverPreviousProcess) override;
     std::uintptr_t ExitSignal() const override;
+    std::uintptr_t StatusSignal() const override;
+    void AcknowledgeStatusSignal() override;
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
