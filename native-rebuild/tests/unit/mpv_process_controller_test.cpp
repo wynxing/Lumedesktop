@@ -1,3 +1,4 @@
+// Requires an interactive desktop session (Session 1) with an active Progman/WorkerW shell host.
 #include "platform/windows/mpv_process_controller.h"
 #include "vendor/nlohmann/json.hpp"
 
