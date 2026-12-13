@@ -491,11 +491,15 @@ struct WallpaperSession::Impl {
         net::StaticImageSource staticSource{source.bytes,source.read};
         auto url=media.Register(entry.item.id,std::move(source));
         if(url.empty())return {false,entry.item.id,{},"WALLPAPER_MEDIA_SERVER"};
-        if(entry.item.kind==lume::wallpaper::MediaKind::Image) {
+        if(entry.item.kind==lume::wallpaper::MediaKind::Image ||
+           entry.item.kind==lume::wallpaper::MediaKind::Video) {
             const auto slash=url.rfind('/');
             const auto prefix=slash==std::string::npos?std::string{}:url.substr(0,slash+1);
-            if(!controller->AllowMediaUrlPrefix(prefix)||
-                !controller->AllowStaticImageSource(url,std::move(staticSource))) {
+            const bool allowed = controller->AllowMediaUrlPrefix(prefix) &&
+                (entry.item.kind==lume::wallpaper::MediaKind::Image
+                    ? controller->AllowStaticImageSource(url,std::move(staticSource))
+                    : controller->AllowVideoSource(url,std::move(staticSource)));
+            if(!allowed) {
                 controller->RevokeMediaUrlPrefix(prefix);media.Remove(entry.item.id);
                 return {false,entry.item.id,{},"WALLPAPER_MEDIA_CAPABILITY"};
             }
@@ -1208,7 +1212,10 @@ struct WallpaperSession::Impl {
             balancedMode=options.balancedMode;balancedConfirmed=true;
             ConfirmUnchangedBalancedRequests();
         }
-        std::error_code ec;playerAvailable=!options.executable.empty()&&fs::is_regular_file(options.executable,ec);
+        std::error_code ec;
+        const bool mpvAvailable=!options.executable.empty()&&fs::is_regular_file(options.executable,ec);
+        const bool nativeVideo=!options.verificationDisableNativeVideo&&MpvProcessController::NativeVideoSupported();
+        playerAvailable=nativeVideo||mpvAvailable;
         library.SetProtectedResolver([this](const auto& entry){return ResolveProtected(entry);});
         const auto loaded=library.Load();
         if(!loaded.ok){error=loaded.error;writable=false;loadStatus="failed";}

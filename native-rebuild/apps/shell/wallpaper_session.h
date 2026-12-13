@@ -55,6 +55,8 @@ struct WallpaperSessionOptions {
     // Isolated catalog fixtures can pause between the video and image lists.
     std::function<lume::wallpaper::CatalogResult(const std::atomic<bool>&,
         const std::function<void(const lume::wallpaper::CatalogResult&)>&)> verificationCatalogFetch;
+    // Verification-only toggle to simulate environments without Media Foundation.
+    bool verificationDisableNativeVideo = false;
 };
 class WallpaperSession final {
 public:

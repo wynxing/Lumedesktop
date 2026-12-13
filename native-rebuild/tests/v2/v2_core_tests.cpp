@@ -22,14 +22,24 @@
 #include "platform/windows/material/material_api.h"
 #include "platform/windows/material/desktop-window.h"
 #include "platform/windows/material/widget_material_runtime.h"
+#include "platform/windows/mpv_process_controller.h"
 
+#include <codecapi.h>
+#include <mfapi.h>
+#include <mfidl.h>
+#include <mfreadwrite.h>
 #include <objbase.h>
+#include <psapi.h>
+#include <wrl/client.h>
 
 #include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <memory>
 #include <string>
@@ -968,6 +978,273 @@ void TestSharedGlassPipeline() {
     WidgetMaterialRuntime::ClearWallpaper(1);
     FreeLibrary(glassDll);
 }
+
+bool WriteSyntheticH264Mp4(const std::filesystem::path& path) {
+    bool ok = false;
+    std::thread encoder([&] {
+        const HRESULT co = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        HMODULE mfplat = LoadLibraryExW(L"mfplat.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        HMODULE mfrw = LoadLibraryExW(L"mfreadwrite.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        auto load = [](HMODULE m, const char* n, auto& fn) {
+            const FARPROC p = m ? GetProcAddress(m, n) : nullptr;
+            static_assert(sizeof(fn) == sizeof(p));
+            std::memcpy(&fn, &p, sizeof(fn));
+        };
+        decltype(&MFStartup) startup = nullptr;
+        decltype(&MFShutdown) shutdown = nullptr;
+        decltype(&MFCreateAttributes) createAttrs = nullptr;
+        decltype(&MFCreateMediaType) createMediaType = nullptr;
+        decltype(&MFCreateMemoryBuffer) createMemBuf = nullptr;
+        decltype(&MFCreateSample) createSample = nullptr;
+        decltype(&MFCreateSinkWriterFromURL) createSinkWriter = nullptr;
+        load(mfplat, "MFStartup", startup);
+        load(mfplat, "MFShutdown", shutdown);
+        load(mfplat, "MFCreateAttributes", createAttrs);
+        load(mfplat, "MFCreateMediaType", createMediaType);
+        load(mfplat, "MFCreateMemoryBuffer", createMemBuf);
+        load(mfplat, "MFCreateSample", createSample);
+        load(mfrw, "MFCreateSinkWriterFromURL", createSinkWriter);
+
+        bool mfStarted = false;
+        if (startup && shutdown && createAttrs && createMediaType && createMemBuf && createSample &&
+            createSinkWriter && SUCCEEDED(startup(MF_VERSION, MFSTARTUP_LITE))) {
+            mfStarted = true;
+            constexpr UINT32 kW = 320;
+            constexpr UINT32 kH = 180;
+            constexpr UINT32 kFps = 30;
+            constexpr LONGLONG kFrameDur = 10000000LL / kFps;
+
+            Microsoft::WRL::ComPtr<IMFAttributes> attrs;
+            Microsoft::WRL::ComPtr<IMFSinkWriter> writer;
+            Microsoft::WRL::ComPtr<IMFMediaType> outType;
+            Microsoft::WRL::ComPtr<IMFMediaType> inType;
+            DWORD streamIndex = 0;
+
+            if (SUCCEEDED(createAttrs(&attrs, 1)) &&
+                SUCCEEDED(attrs->SetUINT32(MF_SINK_WRITER_DISABLE_THROTTLING, TRUE)) &&
+                SUCCEEDED(createSinkWriter(path.wstring().c_str(), nullptr, attrs.Get(), &writer)) &&
+                SUCCEEDED(createMediaType(&outType)) &&
+                SUCCEEDED(outType->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video)) &&
+                SUCCEEDED(outType->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_H264)) &&
+                SUCCEEDED(outType->SetUINT32(MF_MT_AVG_BITRATE, 800000)) &&
+                SUCCEEDED(outType->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive)) &&
+                SUCCEEDED(outType->SetUINT32(MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_Base)) &&
+                SUCCEEDED(MFSetAttributeSize(outType.Get(), MF_MT_FRAME_SIZE, kW, kH)) &&
+                SUCCEEDED(MFSetAttributeRatio(outType.Get(), MF_MT_FRAME_RATE, kFps, 1)) &&
+                SUCCEEDED(MFSetAttributeRatio(outType.Get(), MF_MT_PIXEL_ASPECT_RATIO, 1, 1)) &&
+                SUCCEEDED(writer->AddStream(outType.Get(), &streamIndex)) &&
+                SUCCEEDED(createMediaType(&inType)) &&
+                SUCCEEDED(inType->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video)) &&
+                SUCCEEDED(inType->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_RGB32)) &&
+                SUCCEEDED(inType->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive)) &&
+                SUCCEEDED(MFSetAttributeSize(inType.Get(), MF_MT_FRAME_SIZE, kW, kH)) &&
+                SUCCEEDED(MFSetAttributeRatio(inType.Get(), MF_MT_FRAME_RATE, kFps, 1)) &&
+                SUCCEEDED(MFSetAttributeRatio(inType.Get(), MF_MT_PIXEL_ASPECT_RATIO, 1, 1)) &&
+                SUCCEEDED(writer->SetInputMediaType(streamIndex, inType.Get(), nullptr)) &&
+                SUCCEEDED(writer->BeginWriting())) {
+                bool writeOk = true;
+                for (int frame = 0; frame < 20 && writeOk; ++frame) {
+                    Microsoft::WRL::ComPtr<IMFMediaBuffer> buf;
+                    Microsoft::WRL::ComPtr<IMFSample> sample;
+                    const DWORD cb = kW * kH * 4;
+                    if (FAILED(createMemBuf(cb, &buf)) || FAILED(createSample(&sample))) {
+                        writeOk = false;
+                        break;
+                    }
+                    BYTE* raw = nullptr;
+                    if (FAILED(buf->Lock(&raw, nullptr, nullptr))) {
+                        writeOk = false;
+                        break;
+                    }
+                    const std::uint32_t color = 0xff000000u |
+                        (static_cast<std::uint32_t>((frame * 12) & 0xff) << 16) | 0x0040a0u;
+                    std::fill_n(reinterpret_cast<std::uint32_t*>(raw),
+                                static_cast<std::size_t>(kW) * kH, color);
+                    buf->Unlock();
+                    buf->SetCurrentLength(cb);
+                    sample->AddBuffer(buf.Get());
+                    sample->SetSampleTime(static_cast<LONGLONG>(frame) * kFrameDur);
+                    sample->SetSampleDuration(kFrameDur);
+                    if (FAILED(writer->WriteSample(streamIndex, sample.Get()))) {
+                        writeOk = false;
+                    }
+                }
+                if (writeOk && SUCCEEDED(writer->Finalize())) ok = true;
+            }
+        }
+        if (mfStarted && shutdown) shutdown();
+        if (mfrw) FreeLibrary(mfrw);
+        if (mfplat) FreeLibrary(mfplat);
+        if (SUCCEEDED(co)) CoUninitialize();
+    });
+    encoder.join();
+    return ok && std::filesystem::is_regular_file(path) && std::filesystem::file_size(path) > 0;
+}
+
+void TestNativeMediaFoundationWallpaper() {
+    using namespace lume::platform::windows;
+    if (!MpvProcessController::NativeVideoSupported()) {
+        std::cout << "SKIP native-mf-wallpaper: Media Foundation unavailable on host\n";
+        return;
+    }
+
+    const auto displays = EnumerateMpvDisplays();
+    Expect(!displays.empty(), "MF wallpaper test requires an enumerated display");
+    const std::uint64_t displayId = displays.front().id;
+
+    const auto tempDir = std::filesystem::temp_directory_path() /
+        (L"lume-mf-wallpaper-v2-" + std::to_wstring(GetCurrentProcessId()) + L"-" +
+         std::to_wstring(GetTickCount64()));
+    std::error_code ec;
+    std::filesystem::create_directories(tempDir, ec);
+    const auto mp4Path = tempDir / L"sample.mp4";
+    const auto jpegPath = tempDir / L"frame0.jpg";
+    Expect(WriteSyntheticH264Mp4(mp4Path), "synthesizes test H.264 MP4 via IMFSinkWriter");
+
+    HWND parent = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, L"STATIC",
+                                  L"LumeMfWallpaperV2Probe", WS_POPUP, -30000, -30000, 320, 180,
+                                  nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+    Expect(parent != nullptr, "MF verification parent window created");
+    ShowWindow(parent, SW_SHOWNOACTIVATE);
+
+    auto childPids = [parent]() {
+        std::vector<DWORD> pids;
+        EnumChildWindows(parent, [](HWND child, LPARAM ctx) -> BOOL {
+            DWORD pid = 0;
+            GetWindowThreadProcessId(child, &pid);
+            if (pid && pid != GetCurrentProcessId()) {
+                reinterpret_cast<std::vector<DWORD>*>(ctx)->push_back(pid);
+            }
+            return TRUE;
+        }, reinterpret_cast<LPARAM>(&pids));
+        return pids;
+    };
+
+    auto pump = [](DWORD ms) {
+        const ULONGLONG until = GetTickCount64() + ms;
+        do {
+            MSG msg{};
+            while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            Sleep(10);
+        } while (GetTickCount64() < until);
+    };
+
+    {
+        MpvProcessController controller((tempDir / L"missing-mpv.exe").wstring(), parent);
+        std::atomic<bool> cancel{false};
+        controller.SetCancellation(&cancel);
+
+        // 1. Local MP4 playback without mpv.exe
+        Expect(controller.Start(displayId, mp4Path.u8string()),
+               "MF video wallpaper starts locally without mpv.exe");
+        Expect(controller.IsRunning(displayId), "MF video controller reports running");
+        Expect(childPids().empty(), "MF video spawns zero external mpv.exe processes");
+        Expect(controller.PrivateBytes(displayId) == 0 && !controller.PlayerIdentity(displayId).has_value(),
+               "in-process MF video has zero external mpv process identity/commit");
+
+        const std::string diag0 = controller.PlaybackDiagnostics(displayId);
+        Expect(diag0.find("backend=mf ") == 0 && diag0.find("size=320x180") != std::string::npos,
+               "MF playback diagnostics report backend=mf and native video dimensions");
+
+        pump(200);
+        Expect(controller.EnsurePlayback(displayId, false), "MF EnsurePlayback succeeds while playing");
+        Expect(controller.SaveFrame(displayId, jpegPath.wstring()) &&
+               std::filesystem::is_regular_file(jpegPath, ec) &&
+               std::filesystem::file_size(jpegPath, ec) > 256,
+               "MF SaveFrame exports GPU video frame as JPEG");
+
+        Expect(controller.Command(displayId, lume::wallpaper::MpvCommand::Pause), "MF pause succeeds");
+        pump(60);
+        Expect(controller.PlaybackDiagnostics(displayId).find("pause=true") != std::string::npos,
+               "MF diagnostics reflect paused state");
+        Expect(controller.SetFit(displayId, false) && controller.SetFit(displayId, true),
+               "MF fit cover/contain toggles while paused");
+        Expect(controller.SetVolume(displayId, 35) && !controller.SetVolume(displayId, 101),
+               "MF volume updates within bounds");
+        Expect(controller.SetBalancedMode(true) && controller.SetBalancedMode(false),
+               "MF balanced mode toggles cleanly without IPC");
+        Expect(controller.Command(displayId, lume::wallpaper::MpvCommand::Resume), "MF resume succeeds");
+        pump(120);
+        Expect(controller.EnsurePlayback(displayId, false), "MF EnsurePlayback succeeds after resume");
+
+        // 2. Encrypted / callback byte-stream playback without mpv.exe
+        std::ifstream in(mp4Path, std::ios::binary);
+        const std::string mp4Bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        in.close();
+        Expect(!mp4Bytes.empty(), "synthetic MP4 bytes loaded for stream callback test");
+
+        std::atomic<std::uint64_t> bytesServed{0};
+        std::atomic<bool> outOfRange{false};
+        lume::platform::windows::wallpaper::StaticImageSource streamSource;
+        streamSource.bytes = mp4Bytes.size();
+        streamSource.read = [mp4Bytes, &bytesServed, &outOfRange](
+            std::uint64_t offset, char* out, std::size_t cap, std::size_t& read) -> bool {
+            if (offset > mp4Bytes.size() || cap > mp4Bytes.size() - offset) {
+                if (offset > mp4Bytes.size()) outOfRange.store(true);
+            }
+            if (offset >= mp4Bytes.size()) { read = 0; return true; }
+            read = (std::min)(cap, static_cast<std::size_t>(mp4Bytes.size() - offset));
+            std::memcpy(out, mp4Bytes.data() + offset, read);
+            bytesServed.fetch_add(read, std::memory_order_relaxed);
+            return true;
+        };
+
+        const std::string prefix = "http://127.0.0.1:4567/mfprobe1234567890/";
+        const std::string url = prefix + "video.mp4";
+        Expect(controller.AllowMediaUrlPrefix(prefix) && controller.AllowVideoSource(url, streamSource),
+               "controller accepts registered protected MF video stream callback");
+        Expect(controller.Start(displayId, url) && childPids().empty(),
+               "protected MF video plays in-process via IMFByteStream without mpv.exe");
+
+        FILETIME ftCreate0{}, ftExit0{}, ftKernel0{}, ftUser0{};
+        GetProcessTimes(GetCurrentProcess(), &ftCreate0, &ftExit0, &ftKernel0, &ftUser0);
+        const ULONGLONG wall0 = GetTickCount64();
+        pump(450);
+        const ULONGLONG wall1 = GetTickCount64();
+        FILETIME ftCreate1{}, ftExit1{}, ftKernel1{}, ftUser1{};
+        GetProcessTimes(GetCurrentProcess(), &ftCreate1, &ftExit1, &ftKernel1, &ftUser1);
+        const auto ftToU64 = [](const FILETIME& ft) {
+            return (static_cast<std::uint64_t>(ft.dwHighDateTime) << 32) | ft.dwLowDateTime;
+        };
+        const std::uint64_t cpuDelta =
+            (ftToU64(ftKernel1) - ftToU64(ftKernel0)) + (ftToU64(ftUser1) - ftToU64(ftUser0));
+        const DWORD cpuCount = (std::max)(DWORD{1}, GetActiveProcessorCount(ALL_PROCESSOR_GROUPS));
+        const double wallDelta = static_cast<double>((std::max)(ULONGLONG{1}, wall1 - wall0));
+        const double cpuPct = (static_cast<double>(cpuDelta) / (wallDelta * 10000.0 * cpuCount)) * 100.0;
+
+        PROCESS_MEMORY_COUNTERS_EX pmc{};
+        pmc.cb = sizeof(pmc);
+        K32GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&pmc), sizeof(pmc));
+        const double wsMb = static_cast<double>(pmc.WorkingSetSize) / (1024.0 * 1024.0);
+
+        Expect(controller.EnsurePlayback(displayId, false), "protected MF stream stays healthy across frames");
+        Expect(!outOfRange.load() && bytesServed.load() > 0,
+               "IMFByteStream serves bounded chunks from callback source");
+
+        const std::string diagStream = controller.PlaybackDiagnostics(displayId);
+        const auto framesPos = diagStream.find("frames=");
+        Expect(framesPos != std::string::npos, "MF diagnostics expose rendered frame counter");
+        const unsigned long long renderedFrames = std::strtoull(diagStream.c_str() + framesPos + 7, nullptr, 10);
+        Expect(renderedFrames >= 2, "MF video pacing thread advances frames over sustained playback");
+
+        std::cout << "native-mf-wallpaper " << diagStream
+                  << " streamBytes=" << bytesServed.load()
+                  << " jpegBytes=" << std::filesystem::file_size(jpegPath, ec)
+                  << " wsMb=" << wsMb << " cpuPct=" << cpuPct << '\n';
+
+        controller.Stop(displayId);
+        Expect(!controller.IsRunning(displayId) && controller.ActiveDisplays().empty(),
+               "MF Stop cleans up player state");
+    }
+
+    Expect(GetWindow(parent, GW_CHILD) == nullptr, "MF Stop destroys host child window");
+    DestroyWindow(parent);
+    std::filesystem::remove_all(tempDir, ec);
+    Expect(!std::filesystem::exists(tempDir, ec), "MF test files released and removed with zero lock leaks");
+}
 }  // namespace
 
 int RunMarkdownOpenccTests();
@@ -985,6 +1262,7 @@ int main() {
     TestNativePageUi();
     TestNativeNotesWindow();
     TestSharedGlassPipeline();
+    TestNativeMediaFoundationWallpaper();
     if (RunMarkdownOpenccTests() != 0) return 1;
     if (RunVisualizerEngineTests() != 0) return 1;
     if (RunVisualizerRendererTests() != 0) return 1;

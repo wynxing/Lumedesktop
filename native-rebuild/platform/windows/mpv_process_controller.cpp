@@ -2,6 +2,7 @@
 #include "platform/windows/text_util.h"
 #include "platform/windows/diagnostics/runtime_log.h"
 
+#include "platform/windows/wallpaper/mf_video_player.h"
 #include "platform/windows/wallpaper/static_image.h"
 #include "platform/windows/wallpaper/wallpaper_pipe.h"
 #include "platform/windows/material/widget_material_runtime.h"
@@ -331,12 +332,24 @@ struct Player {
     std::unique_ptr<wallpaper::StaticImage> image;
     std::optional<wallpaper::StaticImageSource> source;
 
+    // Native Media Foundation video backend: in-process DXGI/DComp playback.
+    std::unique_ptr<wallpaper::MfVideoPlayer> mf;
+    std::uint64_t mfFramesSeen = 0;
+
     bool Native() const { return image != nullptr; }
-    // mpv process state only; native static hosts never count as a process.
+    bool NativeMf() const { return mf != nullptr; }
+    // mpv process state only; native static/MF hosts never count as a process.
     bool Running() const {
         return process && WaitForSingleObject(process.Get(), 0) == WAIT_TIMEOUT;
     }
-    bool Active() const { return Native() ? OwnedWindow(host) : Running(); }
+    bool Active() const {
+        if (Native()) return OwnedWindow(host);
+        if (NativeMf()) {
+            const auto st = mf->Status();
+            return OwnedWindow(host) && st.healthy && !st.exited;
+        }
+        return Running();
+    }
     void ResetProgress() { position.reset(); progressAt = 0; observedEpoch = playbackEpoch; }
     void SampleCpu(ULONGLONG now) {
         if (!process) return;
@@ -354,6 +367,10 @@ struct Player {
         cpuSampleAt = now; cpuTicks = total;
     }
     ~Player() {
+        if (mf) {
+            mf->Stop();
+            mf.reset();
+        }
         pipe.Reset();
         // This job contains only this display's suspended-then-assigned player.
         job.Reset();
@@ -403,6 +420,7 @@ struct MpvProcessController::Impl {
     const std::atomic<bool>* cancellation = nullptr;
     std::vector<std::string> trustedMediaPrefixes;
     std::map<std::string, wallpaper::StaticImageSource> staticSources;
+    std::map<std::string, wallpaper::StaticImageSource> videoSources;
     std::uint64_t nextRequest = 0;
     std::map<std::uint64_t, std::unique_ptr<Player>> players;
     std::string error;
@@ -430,7 +448,7 @@ struct MpvProcessController::Impl {
     Player* FindPlayer(std::uint64_t id) {
         const auto found = players.find(id);
         if (found == players.end() || !found->second->Active() ||
-            (!found->second->Native() && !found->second->pipe)) {
+            (!found->second->Native() && !found->second->NativeMf() && !found->second->pipe)) {
             Fail("MPV_NOT_RUNNING");
             return nullptr;
         }
@@ -943,7 +961,13 @@ struct MpvProcessController::Impl {
             success = false;
             Fail("MPV_BALANCED_FAILED");
         }
-        if (success) { balancedMode = enabled; return true; }
+        if (success) {
+            for (auto& item : players) {
+                if (item.second->NativeMf()) item.second->mf->SetBalancedMode(enabled);
+            }
+            balancedMode = enabled;
+            return true;
+        }
         const auto failure = error;
         const auto rollbackDeadline = GetTickCount64() + kBalancedTimeout;
         // Shutdown cancellation must not suppress the compensating writes.
@@ -996,6 +1020,15 @@ struct MpvProcessController::Impl {
             player.host = nullptr;
             player.image.reset();
             player.source.reset();
+            player.loaded = false;
+            return;
+        }
+        if (player.NativeMf()) {
+            player.mf->Stop();
+            player.mf.reset();
+            if (OwnedWindow(player.host)) DestroyWindow(player.host);
+            player.host = nullptr;
+            player.replies.clear();
             player.loaded = false;
             return;
         }
@@ -1114,6 +1147,55 @@ struct MpvProcessController::Impl {
         return true;
     }
 
+    bool StartMfVideo(std::uint64_t id, const MpvDisplay& display, const std::string& media,
+                      const wallpaper::StaticImageSource* source) {
+        if (!CheckCancellation()) return false;
+        if (verificationParent && !OwnedWindow(verificationParent))
+            return Fail("MPV_VERIFICATION_PARENT_NOT_OWNED");
+        if (!RegisterHostClass()) return Fail("MPV_HOST_CLASS_FAILED");
+
+        auto found = players.find(id);
+        Player* existing = found == players.end() ? nullptr : found->second.get();
+        auto player = std::make_unique<Player>();
+        if (existing) {
+            player->volume = existing->volume;
+            player->cover = existing->cover;
+            player->paused = existing->paused;
+        }
+        player->host = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, kHostClass, L"",
+                                       WS_POPUP | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
+                                       -32000, -32000, 1, 1, nullptr, nullptr,
+                                       GetModuleHandleW(nullptr), nullptr);
+        if (!player->host || !Attach(*player, display, false)) return false;
+
+        player->mf = std::make_unique<wallpaper::MfVideoPlayer>();
+        std::string mfError;
+        const bool started = player->mf->Start(
+            player->host, media, source, player->cover, player->volume,
+            player->paused, balancedMode, rollingBack ? nullptr : cancellation, mfError);
+        if (!started) {
+            player->mf.reset();
+            if (!mfError.empty()) Fail(mfError.c_str());
+            return false;
+        }
+        if (!verificationParent && display.id) {
+            player->displayId = display.id;
+            player->displayBounds = display.bounds;
+            WidgetMaterialRuntime::ClearWallpaper(display.id);
+        }
+        if (!Attach(*player, display, true)) return false;
+        player->displayId = id;
+        player->displayBounds = display.bounds;
+        player->media = media;
+        player->videoMedia = true;
+        player->loaded = true;
+        player->mfFramesSeen = player->mf->Status().framesPresented;
+        if (existing) StopPlayer(*existing);
+        players[id] = std::move(player);
+        error.clear();
+        return true;
+    }
+
     bool Start(std::uint64_t id, const std::string& path) {
         error.clear();
         if (!CheckThread() || !CheckCancellation()) return false;
@@ -1143,6 +1225,17 @@ struct MpvProcessController::Impl {
                     return StartNative(id, *display, media, std::move(image), std::move(source));
                 // A corrupt image or cancellation leaves the current wallpaper as is.
                 if (load == wallpaper::StaticImageLoad::Failed) return false;
+                error.clear();
+            }
+        }
+        if (IsVideoMedia(media) && wallpaper::MfVideoPlayer::IsSupported()) {
+            const bool remote = media.find("http://") == 0;
+            const auto registeredVideo = remote ? videoSources.find(media) : videoSources.end();
+            if (!remote || registeredVideo != videoSources.end()) {
+                const wallpaper::StaticImageSource* videoSource =
+                    registeredVideo != videoSources.end() ? &registeredVideo->second : nullptr;
+                if (StartMfVideo(id, *display, media, videoSource)) return true;
+                if (Cancelled()) return false;
                 error.clear();
             }
         }
@@ -1229,6 +1322,11 @@ bool MpvProcessController::Command(std::uint64_t id, lume::wallpaper::MpvCommand
         player->paused = pause;
         return true;
     }
+    if (player->NativeMf()) {
+        if (!player->mf->SetPaused(pause)) return impl_->Fail("MF_COMMAND_FAILED");
+        player->paused = pause;
+        return true;
+    }
     return impl_->Pause(*player, pause);
 }
 
@@ -1281,6 +1379,7 @@ bool MpvProcessController::SaveFrame(std::uint64_t id, const std::wstring& path)
     const auto player = impl_->FindPlayer(id);
     if (!player) return false;
     if (player->Native()) return player->image && wallpaper::SaveStaticImageJpeg(*player->image, path);
+    if (player->NativeMf()) return player->mf->SaveFrame(path) || impl_->Fail("MF_SAVE_FRAME_FAILED");
     if (!player->loaded) return impl_->Fail("MPV_NOT_LOADED");
     return impl_->Request(*player, Json::array({"screenshot-to-file", Utf8(path), "video"}), nullptr,
                           GetTickCount64() + 5000);
@@ -1288,7 +1387,12 @@ bool MpvProcessController::SaveFrame(std::uint64_t id, const std::wstring& path)
 
 std::optional<unsigned long> MpvProcessController::ExitCode(std::uint64_t id) const {
     const auto found = impl_->players.find(id);
-    if (found == impl_->players.end() || !found->second->process || found->second->Running()) return std::nullopt;
+    if (found == impl_->players.end()) return std::nullopt;
+    if (found->second->NativeMf()) {
+        const auto st = found->second->mf->Status();
+        return st.exited ? std::optional<unsigned long>(1) : std::nullopt;
+    }
+    if (!found->second->process || found->second->Running()) return std::nullopt;
     DWORD code = 0;
     if (!GetExitCodeProcess(found->second->process.Get(), &code)) return std::nullopt;
     return code;
@@ -1310,6 +1414,12 @@ bool MpvProcessController::SetVolume(std::uint64_t id, int volume) {
         player->volume = volume;  // Silent image; kept for a later mpv switch.
         return true;
     }
+    if (player->NativeMf()) {
+        if (volume < 0 || volume > 100) return impl_->Fail("MPV_VOLUME_OUT_OF_RANGE");
+        if (!player->mf->SetVolume(volume)) return impl_->Fail("MF_VOLUME_FAILED");
+        player->volume = volume;
+        return true;
+    }
     return impl_->Volume(*player, volume);
 }
 
@@ -1319,6 +1429,11 @@ bool MpvProcessController::SetFit(std::uint64_t id, bool cover) {
     const auto player = impl_->FindPlayer(id);
     if (!player) return false;
     if (player->Native()) return impl_->RefitNative(*player, cover, false);
+    if (player->NativeMf()) {
+        if (!player->mf->SetCover(cover)) return impl_->Fail("MF_FIT_FAILED");
+        player->cover = cover;
+        return true;
+    }
     return impl_->Fit(*player, cover);
 }
 
@@ -1355,6 +1470,27 @@ bool MpvProcessController::AllowStaticImageSource(const std::string& url,
     return true;
 }
 
+bool MpvProcessController::AllowVideoSource(const std::string& url,
+                                            wallpaper::StaticImageSource source) {
+    impl_->error.clear();
+    if (!impl_->CheckThread()) return false;
+    if (!source.read || source.bytes == 0 || !IsVideoMedia(url))
+        return impl_->Fail("VIDEO_SOURCE_REJECTED");
+    std::string media;
+    bool localVideo = false;
+    if (url.find("http://") != 0 || !impl_->ResolveMedia(url, media, localVideo))
+        return impl_->Fail("VIDEO_SOURCE_REJECTED");
+    auto& sources = impl_->videoSources;
+    if (sources.find(url) == sources.end() && sources.size() >= 4096)
+        return impl_->Fail("VIDEO_SOURCE_LIMIT");
+    sources[url] = std::move(source);
+    return true;
+}
+
+bool MpvProcessController::NativeVideoSupported() noexcept {
+    return wallpaper::MfVideoPlayer::IsSupported();
+}
+
 void MpvProcessController::RevokeMediaUrlPrefix(const std::string& trustedPrefix) {
     if (!impl_->CheckThread()) return;
     auto& prefixes = impl_->trustedMediaPrefixes;
@@ -1363,6 +1499,11 @@ void MpvProcessController::RevokeMediaUrlPrefix(const std::string& trustedPrefix
     auto& sources = impl_->staticSources;
     for (auto item = sources.begin(); item != sources.end();) {
         if (item->first.compare(0, trustedPrefix.size(), trustedPrefix) == 0) item = sources.erase(item);
+        else ++item;
+    }
+    auto& videos = impl_->videoSources;
+    for (auto item = videos.begin(); item != videos.end();) {
+        if (item->first.compare(0, trustedPrefix.size(), trustedPrefix) == 0) item = videos.erase(item);
         else ++item;
     }
 }
@@ -1383,6 +1524,7 @@ bool MpvProcessController::EnsureAttached(std::uint64_t id) {
     const auto display = impl_->FindDisplay(id);
     if (!display || !impl_->Attach(*player, *display)) return false;
     if (player->Native()) return impl_->RefitNative(*player, player->cover, false);
+    if (player->NativeMf()) return player->mf->ResizeToHost() && player->mf->Status().healthy;
     Json pause;
     return impl_->Request(*player, Json::array({"get_property", "pause"}), &pause) &&
         (pause.is_boolean() || impl_->Fail("MPV_IPC_INVALID_REPLY"));
@@ -1398,6 +1540,32 @@ bool MpvProcessController::EnsurePlayback(std::uint64_t id, bool paused) {
     if (player->Native()) {
         player->paused = paused;
         return impl_->RefitNative(*player, player->cover, false);
+    }
+    if (player->NativeMf()) {
+        if (!player->mf->ResizeToHost()) return impl_->Fail("MF_RESIZE_FAILED");
+        const auto st = player->mf->Status();
+        if (!st.healthy || st.exited) return impl_->Fail("MF_PLAYBACK_FAILED");
+        if (st.paused != paused) {
+            if (!player->mf->SetPaused(paused)) return impl_->Fail("MF_COMMAND_FAILED");
+            player->ResetProgress();
+        }
+        player->paused = paused;
+        if (paused) {
+            player->ResetProgress();
+            player->mfFramesSeen = st.framesPresented;
+            return true;
+        }
+        const auto now = GetTickCount64();
+        if (!player->position || std::abs(st.positionSeconds - *player->position) > .0001 ||
+            st.framesPresented != player->mfFramesSeen) {
+            player->position = st.positionSeconds;
+            player->mfFramesSeen = st.framesPresented;
+            player->progressAt = now;
+            return true;
+        }
+        if (!player->progressAt) player->progressAt = now;
+        if (now - player->progressAt < kPlaybackStallMs) return true;
+        return impl_->Fail("MPV_PLAYBACK_STALLED");
     }
     player->SampleCpu(GetTickCount64());
     Json actual;
@@ -1458,6 +1626,17 @@ std::string MpvProcessController::PlaybackDiagnostics(std::uint64_t id) {
     if (found == impl_->players.end()) return "stopped";
     auto& player = *found->second;
     if (player.Native()) return "backend=static";
+    if (player.NativeMf()) {
+        const auto st = player.mf->Status();
+        std::ostringstream mfLine;
+        mfLine << "backend=mf hw=" << (st.hardwareDecode ? 1 : 0)
+               << " dcomp=" << (st.dcompVisual ? 1 : 0)
+               << " size=" << st.videoWidth << 'x' << st.videoHeight
+               << " frames=" << st.framesPresented
+               << " time=" << std::fixed << std::setprecision(3) << st.positionSeconds
+               << " pause=" << (st.paused ? "true" : "false");
+        return mfLine.str();
+    }
     if (!player.Running()) return "stopped";
     // A missing optional property must not overwrite the actionable failure
     // that the session may currently be reporting.

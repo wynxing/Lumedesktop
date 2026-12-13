@@ -13,12 +13,14 @@ target_link_libraries(lume-v2-tests PRIVATE
   lume-organizer-view
   lume-music-online
   lume-page-window
+  lume-platform-windows
   lume-notes-session
   lume-account-session
   lume-application-settings-session
   lume-widget-material
   d3d11
   dwrite
+  mfuuid
 )
 add_dependencies(lume-v2-tests lume-material-dll)
 if(MSVC)

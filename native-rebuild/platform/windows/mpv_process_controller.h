@@ -68,6 +68,10 @@ public:
     // image URL. Single-frame images it can decode are shown by a native GDI
     // window instead of mpv; local image files need no registration.
     bool AllowStaticImageSource(const std::string& url, wallpaper::StaticImageSource source);
+    // Registers the in-process reader for one trusted loopback encrypted video
+    // URL so Media Foundation streams it directly without named pipes or HTTP.
+    bool AllowVideoSource(const std::string& url, wallpaper::StaticImageSource source);
+    static bool NativeVideoSupported() noexcept;
     std::vector<std::uint64_t> ActiveDisplays() const;
     bool EnsureAttached(std::uint64_t displayId);
     // Reconcile the actual player pause state with the session's current policy.
