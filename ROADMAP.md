@@ -71,10 +71,10 @@
   - **内容**：在 `material_engine.cpp`、`shared_backdrop.h`、`dwm_backdrop.h` 实现单线程 `GlassScheduler`、直传静态壁纸纹理 + 1/4 分辨率 Dual Kawase Blur 共享背景（`SharedDesktopBackdrop`）及悬浮弹窗原生 DWM Acrylic（`DwmPopupSurface`），保留被非桌面窗遮挡时的单组件 `GlassScene` 回退路径与孤儿窗口销毁回收。
   - **验收**：`lume-v2-tests`（Session 0/1 `ctest` 1/1，Session 1 实测 8 桌面组件 `threads=1 sharedBackdropPx=129600 perScenePx=0 captures=1` + 孤儿销毁回归）、`lume-native-material-test`（8 桌面组件 + 1 DWM 弹窗 `threads=1`，共享背景缓冲较回退路径减少 `88.94%`：691,200 B 对比 6,247,765 B，抓屏 12→1；含遮挡回退路径 `perScenePx=1171456`）、`lume-widget-layer-stress-test`（24 次切换 / 280 采样）与 Session 1 `LumeShell` 冒烟（`--tray-only` 38.9 MB、管理窗 69.7 MB、0 新转储）全部通过；非阻塞注记：88.94% 为表面像素缓冲模型而非实时 DXGI 显存计数器，静态壁纸尚存 2 份 CPU 副本，DWM Acrylic `BLACK_BRUSH` 客户区透明度待桌面目视复核。
 
-- [ ] **Issue #8｜原生 Media Foundation 硬解壁纸引擎（`mpv.exe` 退居可选）**
+- [ ] **Issue #8｜原生 Media Foundation 硬解壁纸引擎（`mpv.exe` 退居可选）**（核心引擎已完成：PR #10 已合入；真实桌面 1080p/4K HEVC 常驻内存与目视复核待实测）
   - **分工**：`主力/开发者`
-  - **内容**：用 `IMFMediaEngine` / Media Foundation + `ID3D11VideoContext` 硬解直出到桌面底层 DirectComposition Visual，替换常驻 `mpv.exe` + `lume-mpv-stream.dll` 与 2 秒一次的 JSON IPC 轮询（仅特殊格式兜底时可选拉起外部进程）。
-  - **验收**：常规 MP4/HEVC 动态壁纸不拉起 `mpv.exe`，动态壁纸运行期总内存 ~40–70 MB、CPU < 2%。
+  - **内容**：新增 `platform/windows/wallpaper/mf_video_player.{h,cpp}`：动态加载 `mfplat.dll`，实现 `CallbackByteStream`（`IMFByteStream` 异步/分块回调读流，加密 `.apk` 壁纸零落盘/零管道/零 HTTP 播放）、`ID3D11Device`（`VIDEO_SUPPORT`）+ `IMFDXGIDeviceManager` + `IMFMediaEngine`/`IMFMediaEngineEx` -> `IDXGISwapChain1` + DirectComposition Visual（Session 0 无头模式退化离屏纹理）、高精 waitable timer（平衡 30 Hz / 正常 60 Hz / 暂停 `INFINITE`）与 GPU Staging 读回导出 JPEG；`MpvProcessController` / `WallpaperSession` / `SelfCheck` 改为优先走 MF、`mpv.exe` 仅在不受支持时可选兜底。
+  - **验收**：`windows-release -j 4` 编译 0 warning / 0 error；`yumiw` PR #10 head 干净 worktree 及主工作区 `lume-v2-tests` Session 0（`ctest` 1/1，`dcomp=0 frames=14 cpuPct≈0.57–0.86%`）与 Session 1（`ctest` 1/1，`dcomp=1 frames=14–15 streamBytes=15390 jpegBytes≈1595 cpuPct≈0.57–0.86%`、`0` 个子进程）全过，临时 legacy 构建 `lume-wallpaper-session-test`（32 项 0 失败）与 `lume-mpv-process-controller-test`（Session 1 `0 failures`）全过；Session 1 `LumeShell.exe` 冒烟（`--tray-only` 40.3 MB / 431 ms，管理窗 70.4 MB / 453 ms，`0` 新转储）通过。非阻塞待跟进：1) 真实桌面 1080p/4K MP4/HEVC 常驻 ~40–70 MB 与视觉实测；2) `Impl::stopping` 改为原子或加锁、以及 `CallbackByteStream::Close()` 与 `Read()` 间互斥；3) `SelfCheck` 状态文案区分“引擎可用”与“硬件解码”；4) 明确 `lume-mpv-process-controller-test` 需运行在交互会话。
 
 ### Milestone 4：数据驱动引擎，彻底完成代码减半
 
