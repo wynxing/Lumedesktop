@@ -278,13 +278,13 @@ struct WallpaperSession::Impl {
         :instance(instance),options(std::move(options)),notify(std::move(notify)),
         library(this->options.root),catalogCache(this->options.root){}
     std::string SettingsPath()const{return (fs::u8path(options.root)/"preferences.json").u8string();}
-    static LRESULT CALLBACK WindowProc(HWND window,UINT message,WPARAM w,LPARAM l) {
+    static LRESULT CALLBACK WindowProc(HWND window,UINT message,WPARAM wparam,LPARAM lparam) {
         auto self=reinterpret_cast<Impl*>(GetWindowLongPtrW(window,GWLP_USERDATA));
         if(message==WM_NCCREATE) {
             self=static_cast<Impl*>(reinterpret_cast<CREATESTRUCTW*>(l)->lpCreateParams);
             SetWindowLongPtrW(window,GWLP_USERDATA,reinterpret_cast<LONG_PTR>(self));
         }
-        if(!self)return DefWindowProcW(window,message,w,l);
+        if(!self)return DefWindowProcW(window,message,wparam,lparam);
         if(message==NotifyMessage) {
             std::wstring update;
             std::vector<std::pair<std::string,std::string>> records;
@@ -351,7 +351,7 @@ struct WallpaperSession::Impl {
             SetEvent(self->wake);return TRUE;
         }
         if(message==WM_DISPLAYCHANGE){++self->gpuRefreshGeneration;++self->resumeGeneration;SetEvent(self->wake);return 0;}
-        return DefWindowProcW(window,message,w,l);
+        return DefWindowProcW(window,message,wparam,lparam);
     }
     bool Enqueue(std::function<void()> job) {
         std::lock_guard<std::mutex> lock(queueMutex);
@@ -491,11 +491,15 @@ struct WallpaperSession::Impl {
         net::StaticImageSource staticSource{source.bytes,source.read};
         auto url=media.Register(entry.item.id,std::move(source));
         if(url.empty())return {false,entry.item.id,{},"WALLPAPER_MEDIA_SERVER"};
-        if(entry.item.kind==lume::wallpaper::MediaKind::Image) {
+        if(entry.item.kind==lume::wallpaper::MediaKind::Image ||
+           entry.item.kind==lume::wallpaper::MediaKind::Video) {
             const auto slash=url.rfind('/');
             const auto prefix=slash==std::string::npos?std::string{}:url.substr(0,slash+1);
-            if(!controller->AllowMediaUrlPrefix(prefix)||
-                !controller->AllowStaticImageSource(url,std::move(staticSource))) {
+            const bool allowed = controller->AllowMediaUrlPrefix(prefix) &&
+                (entry.item.kind==lume::wallpaper::MediaKind::Image
+                    ? controller->AllowStaticImageSource(url,std::move(staticSource))
+                    : controller->AllowVideoSource(url,std::move(staticSource)));
+            if(!allowed) {
                 controller->RevokeMediaUrlPrefix(prefix);media.Remove(entry.item.id);
                 return {false,entry.item.id,{},"WALLPAPER_MEDIA_CAPABILITY"};
             }
@@ -1208,7 +1212,10 @@ struct WallpaperSession::Impl {
             balancedMode=options.balancedMode;balancedConfirmed=true;
             ConfirmUnchangedBalancedRequests();
         }
-        std::error_code ec;playerAvailable=!options.executable.empty()&&fs::is_regular_file(options.executable,ec);
+        std::error_code ec;
+        const bool mpvAvailable=!options.executable.empty()&&fs::is_regular_file(options.executable,ec);
+        const bool nativeVideo=!options.verificationDisableNativeVideo&&MpvProcessController::NativeVideoSupported();
+        playerAvailable=nativeVideo||mpvAvailable;
         library.SetProtectedResolver([this](const auto& entry){return ResolveProtected(entry);});
         const auto loaded=library.Load();
         if(!loaded.ok){error=loaded.error;writable=false;loadStatus="failed";}
