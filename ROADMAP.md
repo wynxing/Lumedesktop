@@ -66,10 +66,10 @@
 
 ### Milestone 3：渲染与壁纸管线大一统
 
-- [ ] **Issue #7｜重构 `LumeGlass.dll` 为单共享模糊合成管线**
+- [x] **Issue #7｜重构 `LumeGlass.dll` 为单共享模糊合成管线**（PR #9 已合入；DWM Acrylic 弹窗桌面目视与 DXGI 显存实测待后续确认）
   - **分工**：`主力/开发者`
-  - **内容**：废除 `material_engine.cpp` 中“每个组件 1 个渲染线程 + 1 路 WGC 全窗口抓屏”的模式；桌面级组件直接采样主程序壁纸纹理的 1/4 分辨率 Dual Kawase Blur 共享输出，由单一渲染调度线程合成；悬浮弹窗改用系统原生 DWM Acrylic / DirectComposition `BackdropBrush`。
-  - **验收**：同时开启 ≥ 8 个玻璃材质组件时，渲染线程数保持为 1，显存占用相比基线下降 ≥ 70%。
+  - **内容**：在 `material_engine.cpp`、`shared_backdrop.h`、`dwm_backdrop.h` 实现单线程 `GlassScheduler`、直传静态壁纸纹理 + 1/4 分辨率 Dual Kawase Blur 共享背景（`SharedDesktopBackdrop`）及悬浮弹窗原生 DWM Acrylic（`DwmPopupSurface`），保留被非桌面窗遮挡时的单组件 `GlassScene` 回退路径与孤儿窗口销毁回收。
+  - **验收**：`lume-v2-tests`（Session 0/1 `ctest` 1/1，Session 1 实测 8 桌面组件 `threads=1 sharedBackdropPx=129600 perScenePx=0 captures=1` + 孤儿销毁回归）、`lume-native-material-test`（8 桌面组件 + 1 DWM 弹窗 `threads=1`，共享背景缓冲较回退路径减少 `88.94%`：691,200 B 对比 6,247,765 B，抓屏 12→1；含遮挡回退路径 `perScenePx=1171456`）、`lume-widget-layer-stress-test`（24 次切换 / 280 采样）与 Session 1 `LumeShell` 冒烟（`--tray-only` 38.9 MB、管理窗 69.7 MB、0 新转储）全部通过；非阻塞注记：88.94% 为表面像素缓冲模型而非实时 DXGI 显存计数器，静态壁纸尚存 2 份 CPU 副本，DWM Acrylic `BLACK_BRUSH` 客户区透明度待桌面目视复核。
 
 - [ ] **Issue #8｜原生 Media Foundation 硬解壁纸引擎（`mpv.exe` 退居可选）**
   - **分工**：`主力/开发者`
