@@ -96,7 +96,8 @@ class SharedDesktopBackdrop {
       const LONG extended = GetWindowLongW(hwnd, GWL_EXSTYLE);
       const bool glassOwner = GetPropW(hwnd, lume::window_ids::GlassOwnerProp) != nullptr;
       const HWND surfaceOwner = reinterpret_cast<HWND>(GetPropW(hwnd, lume::window_ids::GlassSurfaceOwnerProp));
-      if (!surfaceOwner && !glassOwner &&
+      if (surfaceOwner) continue;
+      if (!glassOwner &&
           (extended & (WS_EX_TRANSPARENT | WS_EX_NOACTIVATE)) == (WS_EX_TRANSPARENT | WS_EX_NOACTIVATE)) continue;
       if (extended & WS_EX_LAYERED) {
         COLORREF key = 0;
@@ -111,7 +112,6 @@ class SharedDesktopBackdrop {
         if (!GetWindowRect(hwnd, &bounds)) continue;
       }
       if (IsRectEmpty(&bounds)) continue;
-      if (surfaceOwner) InflateRect(&bounds, 34, 34);
       RECT overlap{};
       if (IntersectRect(&overlap, &bounds, &lens)) {
         out.desktopOnly = false;
@@ -125,29 +125,42 @@ class SharedDesktopBackdrop {
   void SetWallpaper(uint64_t displayId, const RECT* bounds, const uint32_t* pixels,
                     uint32_t width, uint32_t height, uint32_t canvasWidth,
                     uint32_t canvasHeight, uint32_t generation) {
-    std::lock_guard<std::mutex> lock(feedMutex_);
     if (!pixels || !bounds || !width || !height || !canvasWidth || !canvasHeight) {
-      feeds_.erase(displayId);
-      ++feedEpoch_;
+      std::lock_guard<std::mutex> lock(feedMutex_);
+      if (feeds_.erase(displayId)) ++feedEpoch_;
       return;
     }
-    auto& entry = feeds_[displayId];
-    entry.displayId = displayId;
-    entry.bounds = *bounds;
-    entry.width = width;
-    entry.height = height;
-    entry.canvasWidth = canvasWidth;
-    entry.canvasHeight = canvasHeight;
-    entry.generation = generation;
+    {
+      std::lock_guard<std::mutex> lock(feedMutex_);
+      const auto existing = feeds_.find(displayId);
+      if (existing != feeds_.end() && generation != 0 &&
+          existing->second->generation == generation &&
+          existing->second->width == width && existing->second->height == height &&
+          existing->second->canvasWidth == canvasWidth &&
+          existing->second->canvasHeight == canvasHeight &&
+          EqualRect(&existing->second->bounds, bounds)) {
+        return;
+      }
+    }
+    auto entry = std::make_shared<WallpaperFeed>();
+    entry->displayId = displayId;
+    entry->bounds = *bounds;
+    entry->width = width;
+    entry->height = height;
+    entry->canvasWidth = canvasWidth;
+    entry->canvasHeight = canvasHeight;
+    entry->generation = generation;
     const size_t count = static_cast<size_t>(width) * height;
-    entry.pixels.assign(pixels, pixels + count);
+    entry->pixels.assign(pixels, pixels + count);
+    std::lock_guard<std::mutex> lock(feedMutex_);
+    feeds_[displayId] = std::move(entry);
     ++feedEpoch_;
   }
 
   bool HasMatchingWallpaper(const RECT& monitorBounds) const {
     std::lock_guard<std::mutex> lock(feedMutex_);
     for (const auto& kv : feeds_) {
-      if (EqualRect(&kv.second.bounds, &monitorBounds) && !kv.second.pixels.empty()) return true;
+      if (kv.second && EqualRect(&kv.second->bounds, &monitorBounds) && !kv.second->pixels.empty()) return true;
     }
     return false;
   }
@@ -177,19 +190,40 @@ class SharedDesktopBackdrop {
     auto& cache = monitors_[key];
     cache.lastUsed = now;
 
+    const UINT monW = static_cast<UINT>((std::max)(1L, monitorBounds.right - monitorBounds.left));
+    const UINT monH = static_cast<UINT>((std::max)(1L, monitorBounds.bottom - monitorBounds.top));
+    const UINT targetQuarterW = (std::max)(1u, (monW + 3u) / 4u);
+    const UINT targetQuarterH = (std::max)(1u, (monH + 3u) / 4u);
+
     // 1. Prefer direct LumeShell static wallpaper feed when desktop icons are hidden
     //    or absent, avoiding a WGC capture session altogether.
-    std::shared_ptr<WallpaperFeed> matchedFeed;
+    std::shared_ptr<const WallpaperFeed> matchedFeed;
     {
       std::lock_guard<std::mutex> lock(feedMutex_);
       for (const auto& kv : feeds_) {
-        if (EqualRect(&kv.second.bounds, &monitorBounds) && !kv.second.pixels.empty()) {
-          matchedFeed = std::make_shared<WallpaperFeed>(kv.second);
+        if (kv.second && EqualRect(&kv.second->bounds, &monitorBounds) && !kv.second->pixels.empty()) {
+          matchedFeed = kv.second;
           break;
         }
       }
     }
     const bool preferDirectWallpaper = matchedFeed && (!desktopHost || !hasDesktopIcons);
+
+    if (preferDirectWallpaper) {
+      const uint64_t expectedRev = (1ULL << 62) | static_cast<uint64_t>(matchedFeed->generation);
+      cache.desktopCapture.reset();
+      cache.desktopSubscription.reset();
+      if (cache.quarterView && cache.quarterW == targetQuarterW &&
+          cache.quarterH == targetQuarterH && cache.blurredRevision == expectedRev) {
+        out.view = cache.quarterView.Get();
+        out.texture = cache.quarterTex.Get();
+        out.revision = cache.outputRevision;
+        out.pixels = cache.quarterW * cache.quarterH;
+        out.ready = true;
+        out.usedWgc = false;
+        return out;
+      }
+    }
 
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> sourceView;
     UINT sourceWidth = 0;
@@ -256,20 +290,18 @@ class SharedDesktopBackdrop {
       return out;
     }
 
-    const UINT monW = static_cast<UINT>((std::max)(1L, monitorBounds.right - monitorBounds.left));
-    const UINT monH = static_cast<UINT>((std::max)(1L, monitorBounds.bottom - monitorBounds.top));
-    const UINT targetQuarterW = (std::max)(1u, (monW + 3u) / 4u);
-    const UINT targetQuarterH = (std::max)(1u, (monH + 3u) / 4u);
-
     const bool needRebuild = !cache.quarterView || cache.quarterW != targetQuarterW ||
                              cache.quarterH != targetQuarterH ||
                              cache.blurredRevision != sourceRevision;
 
     if (needRebuild) {
-      if (!RunDualKawaseBlur(*graphics, cache, sourceView.Get(), sourceWidth, sourceHeight,
-                             targetQuarterW, targetQuarterH)) {
-        return out;
-      }
+      const bool built = RunDualKawaseBlur(*graphics, cache, sourceView.Get(), sourceWidth, sourceHeight,
+                                           targetQuarterW, targetQuarterH);
+      // Release the full-resolution static wallpaper GPU texture immediately after
+      // building the 1/4-res shared Kawase mip chain.
+      cache.wallpaperView.Reset();
+      cache.wallpaperTex.Reset();
+      if (!built) return out;
       cache.blurredRevision = sourceRevision;
       ++cache.outputRevision;
     }
@@ -536,7 +568,7 @@ class SharedDesktopBackdrop {
   }
 
   mutable std::mutex feedMutex_;
-  std::unordered_map<uint64_t, WallpaperFeed> feeds_;
+  std::unordered_map<uint64_t, std::shared_ptr<const WallpaperFeed>> feeds_;
   uint64_t feedEpoch_ = 0;
 
   std::unordered_map<MonitorKey, MonitorCache, MonitorKeyHash> monitors_;

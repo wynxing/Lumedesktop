@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <cstring>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <utility>
@@ -23,7 +24,11 @@ struct CachedWallpaper {
     std::vector<uint32_t> pixels;
 };
 std::mutex g_wallpaperMutex;
-std::map<uint64_t,CachedWallpaper> g_wallpapers;
+std::map<uint64_t,std::shared_ptr<const CachedWallpaper>> g_wallpapers;
+uint64_t g_wallpaperEpoch=0;
+HMODULE g_pushedWallpaperModule=nullptr;
+uint64_t g_pushedWallpaperEpoch=0;
+std::size_t g_attachedRuntimes=0;
 void PushStudioSettings(HMODULE module) {
     const auto set=Resolve<LumeMaterialSetStudioSettingsFn>(module,"LumeMaterialSetStudioSettings");
     if(!set)return;
@@ -34,13 +39,23 @@ void PushStudioSettings(HMODULE module) {
 void PushWallpapers(HMODULE module) {
     const auto set=Resolve<LumeMaterialSetWallpaperFn>(module,"LumeMaterialSetWallpaper");
     if(!set)return;
-    std::map<uint64_t,CachedWallpaper> wallpapers;
-    {std::lock_guard<std::mutex> lock(g_wallpaperMutex);wallpapers=g_wallpapers;}
+    std::vector<std::pair<uint64_t,std::shared_ptr<const CachedWallpaper>>> wallpapers;
+    uint64_t epoch=0;
+    {
+        std::lock_guard<std::mutex> lock(g_wallpaperMutex);
+        if(g_attachedRuntimes>0&&g_pushedWallpaperModule==module&&g_pushedWallpaperEpoch==g_wallpaperEpoch)return;
+        epoch=g_wallpaperEpoch;
+        wallpapers.reserve(g_wallpapers.size());
+        for(const auto& entry:g_wallpapers)wallpapers.emplace_back(entry.first,entry.second);
+    }
     for(const auto& entry:wallpapers) {
-        const auto& w=entry.second;
+        const auto& w=*entry.second;
         if(!w.pixels.empty())
             set(entry.first,&w.bounds,w.pixels.data(),w.width,w.height,w.canvasWidth,w.canvasHeight,w.generation);
     }
+    std::lock_guard<std::mutex> lock(g_wallpaperMutex);
+    g_pushedWallpaperModule=module;
+    g_pushedWallpaperEpoch=epoch;
 }
 }
 void WidgetMaterialRuntime::SetStudioSettings(uint32_t scope,const LumeStudioSettings* settings) {
@@ -55,10 +70,14 @@ void WidgetMaterialRuntime::SetWallpaper(uint64_t displayId,const RECT& bounds,c
     uint32_t width,uint32_t height,uint32_t canvasWidth,uint32_t canvasHeight,uint32_t generation) {
     if(!pixels||!width||!height||!canvasWidth||!canvasHeight) { ClearWallpaper(displayId); return; }
     const size_t count=static_cast<size_t>(width)*height;
-    {std::lock_guard<std::mutex> lock(g_wallpaperMutex);
-     auto& w=g_wallpapers[displayId];
-     w.bounds=bounds;w.width=width;w.height=height;w.canvasWidth=canvasWidth;w.canvasHeight=canvasHeight;
-     w.generation=generation;w.pixels.assign(pixels,pixels+count);}
+    {
+        auto w=std::make_shared<CachedWallpaper>();
+        w->bounds=bounds;w->width=width;w->height=height;w->canvasWidth=canvasWidth;w->canvasHeight=canvasHeight;
+        w->generation=generation;w->pixels.assign(pixels,pixels+count);
+        std::lock_guard<std::mutex> lock(g_wallpaperMutex);
+        g_wallpapers[displayId]=std::move(w);
+        ++g_wallpaperEpoch;
+    }
     HMODULE module=nullptr;
     if(!GetModuleHandleExW(0,L"LumeGlass.dll",&module))return;
     if(const auto set=Resolve<LumeMaterialSetWallpaperFn>(module,"LumeMaterialSetWallpaper"))
@@ -66,7 +85,7 @@ void WidgetMaterialRuntime::SetWallpaper(uint64_t displayId,const RECT& bounds,c
     FreeLibrary(module);
 }
 void WidgetMaterialRuntime::ClearWallpaper(uint64_t displayId) {
-    {std::lock_guard<std::mutex> lock(g_wallpaperMutex);g_wallpapers.erase(displayId);}
+    {std::lock_guard<std::mutex> lock(g_wallpaperMutex);g_wallpapers.erase(displayId);++g_wallpaperEpoch;}
     HMODULE module=nullptr;
     if(!GetModuleHandleExW(0,L"LumeGlass.dll",&module))return;
     if(const auto set=Resolve<LumeMaterialSetWallpaperFn>(module,"LumeMaterialSetWallpaper"))
@@ -93,6 +112,7 @@ bool WidgetMaterialRuntime::Attach(const LumeMaterialParameters& p) {
     PushWallpapers(module_);
     handle_=attach(&p);parameters_=p;
     if(!handle_){Detach();attempted_=true;loadError_=ERROR_NOT_SUPPORTED;Status();return false;}
+    {std::lock_guard<std::mutex> lock(g_wallpaperMutex);++g_attachedRuntimes;}
     Status();
     return true;
 }
@@ -109,6 +129,10 @@ void WidgetMaterialRuntime::Detach() {
     const auto detach=std::exchange(detach_,nullptr);
     const auto module=std::exchange(module_,nullptr);
     update_=nullptr;inspect_=nullptr;attempted_=false;loadError_=0;parameters_={};diagnosticSeen_=false;
+    if(handle) {
+        std::lock_guard<std::mutex> lock(g_wallpaperMutex);
+        if(g_attachedRuntimes>0&&--g_attachedRuntimes==0)g_pushedWallpaperModule=nullptr;
+    }
     if(handle&&detach)detach(handle);
     if(module)FreeLibrary(module);
 }
