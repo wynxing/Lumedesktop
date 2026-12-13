@@ -28,7 +28,7 @@
 #include "apps/shell/notes_session.h"
 #include "core/settings/json_settings_codec.h"
 #include "core/settings/settings_store.h"
-#include "apps/shell/diagnostic_operations.h"
+#include "core/widget/widget_bundle_store.h"
 #include "apps/shell/diagnostic_job_session.h"
 #include "apps/shell/self_check.h"
 #include "core/application_settings/application_settings.h"
@@ -384,7 +384,6 @@ struct DesktopApplication::State {
         calendar.ForEach([&](CalendarSession& session){session.SetWeather(value);});
     }
     State(HINSTANCE instance,DesktopApplicationOptions options):instance(instance),options(std::move(options)),
-        diagnostics(diagnostics::FeatureEnabled ? this->options.diagnosticsPath : std::string{}),
         preferences(store.Load(this->options.clockPreferencesPath)),
         clock(this->options.clockPreferencesPath,ui::PageCommand::ClockInstanceFirst,ui::PageCommand::ClockEnable,
             [this](const std::wstring& message,bool attention){
@@ -406,77 +405,77 @@ struct DesktopApplication::State {
                     if(!store.Save(path,next))return false;
                     *own=std::move(next);return true;
                 },std::move(notify),open);},
-            [](const ClockSession& session){return session.Snapshot().enabled;}),todos(std::make_shared<TodoSession>(this->options.calendarPreferencesPath)),
+            [](const ClockSession& session){return session.Snapshot().enabled;},&widgetBundle),todos(std::make_shared<TodoSession>(this->options.calendarPreferencesPath)),
         calendar(this->options.calendarPreferencesPath,ui::PageCommand::CalendarInstanceFirst,ui::PageCommand::CalendarEnable,
             [this](const std::wstring& message,bool attention){Post(message);if(remindersStarted)reminders.UpdateAppearance(Appearance());if(attention)Open(ManagerPage::Calendar);Wake();},
             [this,instance](std::string path,CalendarSession::Notify notify){
                 auto open=[this,file=path]{calendar.Show(file);Open(ManagerPage::Calendar);};
-                auto session=std::make_unique<CalendarSession>(instance,std::move(path),std::move(notify),std::move(open),todos);
+                auto session=std::make_unique<CalendarSession>(instance,std::move(path),std::move(notify),std::move(open),todos,&widgetBundle);
                 // Any calendar on 样式四 keeps the shared weather reading alive.
                 session->SetWeatherConsumer([this](bool){CalendarWeatherChanged();});
                 return session;},
-            [](const CalendarSession& session){return session.Snapshot().enabled;}),
+            [](const CalendarSession& session){return session.Snapshot().enabled;},&widgetBundle),
         todayTodo(instance,this->options.todayTodoPreferencesPath,
             Notifier(),
-            [this]{Open(ManagerPage::TodayTodo);},todos->Port(),nullptr,
+            [this]{Open(ManagerPage::TodayTodo);},todos->Port(),&widgetBundle,
             [this](const std::string& id,calendar::Date day,HWND owner){OpenIslandTodoEditor(id,day,owner);}),
         performance(this->options.performancePreferencesPath,ui::PageCommand::PerformanceInstanceFirst,ui::PageCommand::PerformanceEnable,
             Notifier(ManagerPage::Performance),
             [this,instance](std::string path,PerformanceSession::Notify notify){
                 // 打开设置 on a widget shows that widget's settings.
                 auto open=[this,file=path]{performance.Show(file);Open(ManagerPage::Performance);};
-                return std::make_unique<PerformanceSession>(instance,std::move(path),std::move(notify),std::move(open));},
-            [](const PerformanceSession& session){return session.Snapshot().enabled;}),
+                return std::make_unique<PerformanceSession>(instance,std::move(path),std::move(notify),std::move(open),&widgetBundle);},
+            [](const PerformanceSession& session){return session.Snapshot().enabled;},&widgetBundle),
         pomodoro(this->options.pomodoroPreferencesPath,ui::PageCommand::PomodoroInstanceFirst,ui::PageCommand::PomodoroEnable,
             Notifier(ManagerPage::Pomodoro),
             [this,instance](std::string path,PomodoroSession::Notify notify){
                 auto open=[this,file=path]{pomodoro.Show(file);Open(ManagerPage::Pomodoro);};
-                auto session=std::make_unique<PomodoroSession>(instance,std::move(path),std::move(notify),std::move(open));
+                auto session=std::make_unique<PomodoroSession>(instance,std::move(path),std::move(notify),std::move(open),&widgetBundle);
                 session->SetCompletionHandler([this](pomodoro::Phase phase){
                     if(!exiting)dynamicIsland.RecordPomodoroReminder(phase);
                 });
                 return session;
             },
-            [](const PomodoroSession& session){return session.Snapshot().enabled;}),
+            [](const PomodoroSession& session){return session.Snapshot().enabled;},&widgetBundle),
         countdown(this->options.countdownPreferencesPath,ui::PageCommand::CountdownInstanceFirst,ui::PageCommand::CountdownEnable,
             Notifier(ManagerPage::Countdown),
             [this,instance](std::string path,CountdownSession::Notify notify){
                 auto open=[this,file=path]{countdown.Show(file);Open(ManagerPage::Countdown);};
-                auto session=std::make_unique<CountdownSession>(instance,std::move(path),std::move(notify),std::move(open));
+                auto session=std::make_unique<CountdownSession>(instance,std::move(path),std::move(notify),std::move(open),&widgetBundle);
                 session->SetEditor([this](HWND owner,const countdown::Event& current,std::function<bool(std::string,int)> save){
                     OpenCountdownWidgetEditor(owner,current,std::move(save));});
                 return session;},
-            [](const CountdownSession& session){return session.Snapshot().enabled;}),
+            [](const CountdownSession& session){return session.Snapshot().enabled;},&widgetBundle),
         moments(this->options.momentsPreferencesPath,ui::PageCommand::MomentsInstanceFirst,ui::PageCommand::MomentsEnable,
             Notifier(ManagerPage::Moments),
             [this,instance](std::string path,MomentsSession::Notify notify){
                 auto open=[this,file=path]{moments.Show(file);Open(ManagerPage::Moments);};
-                return std::make_unique<MomentsSession>(instance,std::move(path),std::move(notify),std::move(open));},
-            [](const MomentsSession& session){return session.Snapshot().enabled;}),
+                return std::make_unique<MomentsSession>(instance,std::move(path),std::move(notify),std::move(open),&widgetBundle);},
+            [](const MomentsSession& session){return session.Snapshot().enabled;},&widgetBundle),
         spectrum(this->options.spectrumPreferencesPath,ui::PageCommand::SpectrumInstanceFirst,ui::PageCommand::SpectrumEnable,
             Notifier(ManagerPage::Spectrum),
             [this,instance](std::string path,SpectrumSession::Notify notify){
                 // 打开设置 on a widget shows that widget's settings.
                 auto open=[this,file=path]{spectrum.Show(file);Open(ManagerPage::Spectrum);};
-                return std::make_unique<SpectrumSession>(instance,std::move(path),std::move(notify),std::move(open));},
-            [](const SpectrumSession& session){return session.Snapshot().window.enabled;}),
+                return std::make_unique<SpectrumSession>(instance,std::move(path),std::move(notify),std::move(open),&widgetBundle);},
+            [](const SpectrumSession& session){return session.Snapshot().window.enabled;},&widgetBundle),
         almanac(this->options.almanacPreferencesPath,ui::PageCommand::AlmanacInstanceFirst,ui::PageCommand::AlmanacEnable,
             Notifier(ManagerPage::Almanac),
             [this,instance](std::string path,AlmanacSession::Notify notify){
                 // 打开设置 on a widget shows that widget's settings.
                 auto open=[this,file=path]{almanac.Show(file);Open(ManagerPage::Almanac);};
-                return std::make_unique<AlmanacSession>(instance,std::move(path),std::move(notify),std::move(open));},
-            [](const AlmanacSession& session){return session.Snapshot().enabled;}),
+                return std::make_unique<AlmanacSession>(instance,std::move(path),std::move(notify),std::move(open),&widgetBundle);},
+            [](const AlmanacSession& session){return session.Snapshot().enabled;},&widgetBundle),
         weather(this->options.weatherPreferencesPath,ui::PageCommand::WeatherInstanceFirst,ui::PageCommand::WeatherEnable,
             [this](const std::wstring& message,bool attention){Post(message);if(attention)Open(ManagerPage::Weather);dynamicIsland.RefreshWeather();RefreshCalendarWeather();Wake();},
             [this,instance](std::string path,WeatherSession::Notify notify){
                 // 打开设置 on a widget shows that widget's settings.
                 auto open=[this,file=path]{weather.Show(file);Open(ManagerPage::Weather);};
-                return std::make_unique<WeatherSession>(instance,std::move(path),std::move(notify),std::move(open));},
-            [](const WeatherSession& session){return session.Snapshot().window.enabled;}),
+                return std::make_unique<WeatherSession>(instance,std::move(path),std::move(notify),std::move(open),&widgetBundle);},
+            [](const WeatherSession& session){return session.Snapshot().window.enabled;},&widgetBundle),
         organizer(instance,this->options.organizerPreferencesPath,
             Notifier(ManagerPage::Organizer),
-            [this]{Open(ManagerPage::Organizer);},nullptr,{},{},!this->options.verification),
+            [this]{Open(ManagerPage::Organizer);},&widgetBundle,{},{},!this->options.verification),
         radial(instance,[this]{auto value=this->options.radial;value.verification=this->options.verification;return value;}(),
             Notifier(ManagerPage::Radial),
             [this](bool shortcut){radialShortcutSettings=shortcut;Open(ManagerPage::Radial);}),
@@ -525,7 +524,7 @@ struct DesktopApplication::State {
         appInstance(instance),
         musicDesktop(instance,DesktopMusicOptions(),
             [this](const ui::MusicPageCommand& command){MusicDesktopCommand(command);},[this]{Open(ManagerPage::MusicDesktop);}),
-        notes(instance,NotesSessionOptions{this->options.notesPath,this->options.notesWidgetPath,this->options.verification,nullptr,
+        notes(instance,NotesSessionOptions{this->options.notesPath,this->options.notesWidgetPath,this->options.verification,&widgetBundle,
             Poster()}),
         musicPreferences(std::filesystem::u8path(this->options.musicPreferencesPath),files),
         musicFonts(MusicFontOptions(this->options,[this]{return SelectedFontFamilies();})),
@@ -589,11 +588,7 @@ struct DesktopApplication::State {
                 else StartDiagnosticJob(DiagnosticJob::Report,report->note);
                 return;
             }
-            if(const auto diagnosticsAction=diagnostics::ParseCommand(message)) {
-                if(!diagnostics::FeatureEnabled)return;
-                if(*diagnosticsAction==diagnostics::Action::Clear)diagnosticOperations.Clear();
-                PostDiagnosticsState();
-            } else if(const auto command=ui::ParseApplicationSettingsPageJson(message)) {
+            if(const auto command=ui::ParseApplicationSettingsPageJson(message)) {
                 if(command->action==ui::ApplicationSettingsAction::PreviewInterfaceScale) {
                     window.SetInterfaceScale(command->scalePercent);
                     return;
@@ -747,6 +742,7 @@ struct DesktopApplication::State {
     MusicDesktopSessionOptions DesktopMusicOptions() {
         auto value=options.musicDesktop;
         value.verification=options.verification;
+        if(!value.files)value.files=&widgetBundle;
         value.notify=[this](const auto& state){if(!exiting)Post(state);};
         value.wake=[this]{Wake();};
         value.create=[this]{CreateMusicDesktop();};
@@ -820,13 +816,12 @@ struct DesktopApplication::State {
     }
     void RestoreMusicDesktopExtras(){
         if(options.musicDesktop.path.empty())return;
-        std::error_code error;
         for(std::size_t index=0;index<musicDesktopExtras.size();++index){
             if(musicDesktopExtras[index]){musicDesktopExtras[index]->Restore();continue;}
-            if(!std::filesystem::exists(std::filesystem::u8path(MusicDesktopExtraPath(index)),error))continue;
+            if(!widgetBundle.Exists(MusicDesktopExtraPath(index)))continue;
             auto session=MakeMusicDesktopExtra(index);
             session->Restore();
-            // A closed widget's file stays until its slot is reused.
+            // A closed widget's entry stays until its slot is reused.
             if(session->Enabled()){session->Update(music.Snapshot());musicDesktopExtras[index]=std::move(session);}
         }
     }
@@ -834,11 +829,15 @@ struct DesktopApplication::State {
         if(exiting||options.musicDesktop.path.empty())return;
         for(std::size_t index=0;index<musicDesktopExtras.size();++index){
             if(musicDesktopExtras[index]&&musicDesktopExtras[index]->Enabled())continue;
-            // The free slot starts from the defaults: its file goes, with the
+            // The free slot starts from the defaults: its entry goes, with any
             // backup the store would otherwise recover from.
             musicDesktopExtras[index].reset();
+            const auto extraPath=MusicDesktopExtraPath(index);
+            for(const char* suffix:{"",".bak",".tmp",".bak.tmp"}){
+                widgetBundle.Remove(extraPath+suffix);
+            }
             std::error_code error;
-            const auto file=std::filesystem::u8path(MusicDesktopExtraPath(index));
+            const auto file=std::filesystem::u8path(extraPath);
             const auto name=file.filename().wstring();
             std::vector<std::filesystem::path> stale;
             for(std::filesystem::directory_iterator entry(file.parent_path(),error),end;!error&&entry!=end;entry.increment(error))
@@ -965,26 +964,11 @@ struct DesktopApplication::State {
             :L"{\"version\":1,\"type\":\"reminder-status\",\"available\":false}");
     }
     void Wake(){if(thread)PostThreadMessageW(thread,lume::window_ids::ShellWakeMessage,0,0);}
-    void RecordDiagnosticMessage(std::string_view bytes) {diagnosticOperations.Record(bytes);}
     void Post(const std::wstring& message){
         TraceState(message);
-        bool newEvent=false;
-        bool mismatchChanged=false;
-        if constexpr(diagnostics::FeatureEnabled) {
-          const auto bytes=Utf8(message);
-          if(!bytes.empty()) {
-            const auto before=diagnostics.Snapshot();
-            RecordDiagnosticMessage(bytes);
-            const auto after=diagnostics.Snapshot();
-            newEvent=LatestEventIdentity(before)!=LatestEventIdentity(after);
-            mismatchChanged=before.value("mismatches",nlohmann::json::array())!=
-                after.value("mismatches",nlohmann::json::array());
-        } }
         window.Post(message);
         const auto observer=options.onMessage;
         if(options.verification&&observer)observer(message);
-        if((newEvent||mismatchChanged)&&ready&&visible&&!exiting)PostDiagnosticsState();
-        if(newEvent&&!visible&&!exiting)NotifyDiagnosticIssue();
     }
     // Each module state change that touches its health goes to the runtime
     // log, so a report shows when (and in which order) things went wrong.
@@ -1106,59 +1090,6 @@ struct DesktopApplication::State {
         const auto folder=lume::platform::windows::diag::Directory();
         if(!folder.empty())ShellExecuteW(nullptr,L"open",folder.c_str(),nullptr,nullptr,SW_SHOWNORMAL);
     }
-    void NotifyDiagnosticIssue() {
-        if(!diagnostics::FeatureEnabled)return;
-        if(options.verification||!diagnosticTray)return;
-        const auto now=GetTickCount64();
-        if(lastDiagnosticNotice&&now-lastDiagnosticNotice<300000)return;
-        if(diagnosticTray->ShowDiagnosticNotice(applicationSettings.Preferences().language=="en"))
-            lastDiagnosticNotice=now;
-    }
-    void PostDiagnosticsState() {
-        if(!diagnostics::FeatureEnabled)return;
-        if(exiting) return;
-        auto state=diagnostics.Snapshot();
-        state["version"]=1;
-        state["type"]="diagnostics-state";
-        state["generatedAt"]=static_cast<std::uint64_t>(
-            std::chrono::duration_cast<std::chrono::milliseconds>(
-                std::chrono::system_clock::now().time_since_epoch()).count());
-        const auto text=state.dump(-1,' ',true,nlohmann::json::error_handler_t::replace);
-        const auto wide=Wide(text);
-        if(wide.empty())return;
-        window.Post(wide);
-        const auto observer=options.onMessage;
-        if(options.verification&&observer)observer(wide);
-    }
-    void ObserveNativeEffects() {
-        if(!diagnostics::FeatureEnabled)return;
-        if(exiting)return;
-        const auto before=diagnostics.Snapshot();
-        const auto dockMessage=Utf8(dock.State());
-        const auto taskbarMessage=Utf8(taskbar.State());
-        if(!dockMessage.empty())RecordDiagnosticMessage(dockMessage);
-        if(!taskbarMessage.empty())RecordDiagnosticMessage(taskbarMessage);
-        if(!dockMessage.empty()) {
-            const auto dockState=nlohmann::json::parse(dockMessage,nullptr,false);
-            const bool settled=dockState.is_object()&&dockState.value("enabled",false)&&
-                dockState.value("loadStatus",std::string{})=="loaded"&&
-                dockState.value("error",std::string{}).empty();
-            if(settled&&!dockState.value("running",false)) {
-                if(!dockNotRunningSince)dockNotRunningSince=GetTickCount64();
-                if(GetTickCount64()-dockNotRunningSince>=10000) {
-                    diagnostics.RecordMessage(diagnostics::Json{{"version",1},{"type","dock-state"},
-                        {"module","dock"},{"action","observe"},{"status","degraded"},
-                        {"error","dock-not-running"},{"expected","running"},{"actual","stopped"}});
-                }
-            } else dockNotRunningSince=0;
-        }
-        const auto after=diagnostics.Snapshot();
-        const bool newEvent=LatestEventIdentity(before)!=LatestEventIdentity(after);
-        const bool mismatchChanged=before.value("mismatches",nlohmann::json::array())!=
-            after.value("mismatches",nlohmann::json::array());
-        if(ready&&visible&&!exiting&&(newEvent||mismatchChanged))PostDiagnosticsState();
-        if(newEvent&&!visible&&!exiting)NotifyDiagnosticIssue();
-    }
     void Navigate(){
         if(!ready||!navigation)return;
         const auto page=*navigation;navigation.reset();
@@ -1179,7 +1110,7 @@ struct DesktopApplication::State {
         }
         if(page==ManagerPage::ApplicationSettings||page==ManagerPage::Account||page==ManagerPage::About) {
             const auto section=page==ManagerPage::About?L"about":page==ManagerPage::Account?L"user":
-                openDiagnosticsOnNext?(diagnostics::FeatureEnabled?L"diagnostics":L"support"):L"general";
+                openDiagnosticsOnNext?L"support":L"general";
             openDiagnosticsOnNext=false;
             Post(std::wstring(L"{\"version\":1,\"type\":\"navigate\",\"page\":\"applicationSettings\",\"section\":\"")+
                 section+L"\"}");return;
@@ -1266,7 +1197,6 @@ struct DesktopApplication::State {
         if(!options.musicLibrary.root.empty())musicLibrary.Page();
         if(!options.musicPreferencesPath.empty())Post(musicPreferences.State());
         ReminderStatus();
-        PostDiagnosticsState();
     }
     void Open(ManagerPage page){
         if(exiting||(!options.radialVisible&&page==ManagerPage::Radial)||(!options.minimizeVisible&&page==ManagerPage::MinimizeAnimation))return;
@@ -1306,7 +1236,6 @@ struct DesktopApplication::State {
             Post(resources::EncodeResourceSnapshot(resources::SampleProcessTree(GetCurrentProcessId())));
             return;
         }
-        diagnosticOperations.Begin(command,[this]{return nlohmann::json::parse(taskbar.State()).value("revision",0ULL);});
         // The time widgets: the selected one answers the page, its pickers open over the manager.
         if(const auto clockMessage=clock.HandlePage(command,source)){Post(*clockMessage);Wake();}
         else if(command==ui::PageCommand::PerformanceColor){performance.Selected().EditColor(window.Handle());Post(performance.State());Wake();}
@@ -1364,11 +1293,6 @@ struct DesktopApplication::State {
                 " visible="+std::to_string(IsWindowVisible(window)!=FALSE));
         };
         lifecycle.Restore();
-        // Capture initial state only when the diagnostics feature is enabled.
-        if constexpr(diagnostics::FeatureEnabled)for(const auto& snapshot:{clock.State(),calendar.State(),performance.State(),spectrum.State(),
-            almanac.State(),todayTodo.State(),weather.State(),organizer.State(),dock.State(),desktopIcons.State(),
-            taskbar.State(),minimize.State(),wallpaper.State(),applicationSettings.State()})
-            RecordDiagnosticMessage(Utf8(snapshot));
         updateNotifications.SetLanguage(applicationSettings.Preferences().language=="en");updateNotifications.Start();
         reminders.UpdateAppearance(Appearance());remindersStarted=true;reminders.Start();
         // Restack desktop widgets when Explorer replaces the desktop host after
@@ -1376,7 +1300,7 @@ struct DesktopApplication::State {
         ApplicationTray tray;
         const bool trayAvailable=tray.Create(instance,[this](TrayAction action){Tray(action);},
             [this](const std::wstring& callback){if(!exiting){account.HandleCallback(callback);Open(ManagerPage::Account);}},
-            diagnostics::FeatureEnabled?std::function<void()>([this]{ObserveNativeEffects();}):std::function<void()>{});
+            {});
         diagnosticTray=trayAvailable?&tray:nullptr;
         // The tray window lives on this UI thread: it answers the hang probe.
         if(trayAvailable&&!options.verification)lume::platform::windows::diag::StartHangWatch(tray.Window());
@@ -1430,10 +1354,9 @@ struct DesktopApplication::State {
     // Before every session: their windows attach with these settings.
     GlassSettingsSession glassSettings{options.glassSettingsPath};
     LocalSettingsFileStore files;
-    diagnostics::Collector diagnostics;
-    DiagnosticOperations diagnosticOperations{diagnostics};
+    widget::WidgetBundleStore widgetBundle{files, options.widgetBundlePath};
     settings::JsonSettingsCodec codec;
-    settings::SettingsStore store{files,codec};
+    settings::SettingsStore store{widgetBundle,codec};
     settings::SettingsSnapshot preferences;
     WidgetInstances<ClockSession> clock;
     std::shared_ptr<TodoSession> todos;
@@ -1500,9 +1423,7 @@ struct DesktopApplication::State {
     NativePageWindow window;
     std::optional<ManagerPage> navigation;
     ApplicationTray* diagnosticTray=nullptr;
-    ULONGLONG lastDiagnosticNotice=0;
     bool openDiagnosticsOnNext=false;
-    ULONGLONG dockNotRunningSince=0;
     bool radialShortcutSettings=false;
     std::string islandSettingsSection;
     DWORD thread=0;
@@ -1581,9 +1502,10 @@ int RunDesktopApplication(HINSTANCE instance){
     options.applicationSettings.wallpaperDirectory=[](const std::string& preferred){
         return lume::platform::windows::GetWallpaperRootPath(preferred);
     };
-    options.diagnosticsPath=lume::platform::windows::GetDiagnosticsPath();
     if(!options.applicationSettings.preferencesPath.empty())
         options.glassSettingsPath=(std::filesystem::u8path(options.applicationSettings.preferencesPath).parent_path()/L"glass-settings.json").u8string();
+    if(!options.applicationSettings.preferencesPath.empty())
+        options.widgetBundlePath=(std::filesystem::u8path(options.applicationSettings.preferencesPath).parent_path()/L"widgets.json").u8string();
     if(!options.applicationSettings.preferencesPath.empty())
         options.updateNotification.statePath=(std::filesystem::u8path(options.applicationSettings.preferencesPath).parent_path()/L"update-notification.json").u8string();
     options.accountOptions.storageDirectory=lume::platform::windows::GetAccountRootPath();

@@ -13,7 +13,6 @@ else()
 endif()
 
 add_library(lume-core STATIC
-  core/diagnostics/diagnostics.cpp
   core/radial/radial_menu.cpp
   core/dock/dock_model.cpp
   core/desktop_icons/desktop_icons_policy.cpp
@@ -58,6 +57,8 @@ add_library(lume-core STATIC
   core/settings/settings_store.cpp
   core/settings/config_migrator.cpp
   core/settings/json_settings_codec.cpp
+  core/widget/widget_descriptor.cpp
+  core/widget/widget_bundle_store.cpp
   core/widget/widget_registry.cpp
   core/widget/widget_service.cpp
   core/bridge/message_router.cpp

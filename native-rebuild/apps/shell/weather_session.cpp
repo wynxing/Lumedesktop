@@ -1,4 +1,5 @@
 #include "apps/shell/weather_session.h"
+#include "core/widget/widget_descriptor.h"
 #include "platform/windows/local_settings_file_store.h"
 #include "platform/windows/weather/weather_backend.h"
 #include "platform/windows/weather/weather_view.h"
@@ -57,7 +58,7 @@ struct WeatherSession::Impl {
         instance(instance),path(std::move(path)),notify(std::move(notify)),openSettings(std::move(settings)),
         store(files?*files:localFiles),loaded(store.Load(this->path)),prefs(loaded.value),
         runtimeCity(prefs.city),
-        window(instance,L"Lume 天气",weather::WindowLimits,WithMenu(lume::platform::windows::WithGlassScope(WidgetWindowPorts{
+        window(instance,std::wstring(widget::DescriptorFor(widget::WidgetKind::Weather).windowTitle),weather::WindowLimits,WithMenu(lume::platform::windows::WithGlassScope(WidgetWindowPorts{
             [this](WidgetCanvas& canvas,float w,float h){DrawWeather(canvas,w,h,reading,runtimeCity,prefs.style);tooltip.Resize(w,h,prefs.style);},
             [this](WidgetAction action,const auto& bounds){Native(action,bounds);},
             [this]{Updated();},

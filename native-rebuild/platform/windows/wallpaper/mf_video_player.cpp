@@ -152,7 +152,7 @@ public:
     }
     HRESULT STDMETHODCALLTYPE SetCurrentPosition(QWORD qwPosition) override {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (closed_) return MF_E_SHUTDOWN;
+        if (closed_.load(std::memory_order_acquire)) return MF_E_SHUTDOWN;
         if (qwPosition > source_.bytes) return E_INVALIDARG;
         position_ = qwPosition;
         return S_OK;
@@ -167,7 +167,7 @@ public:
         if (pcbRead) *pcbRead = 0;
         if (!pb && cb > 0) return E_POINTER;
         std::lock_guard<std::mutex> lock(mutex_);
-        if (closed_) return MF_E_SHUTDOWN;
+        if (closed_.load(std::memory_order_acquire)) return MF_E_SHUTDOWN;
         ULONG done = 0;
         while (done < cb && position_ < source_.bytes) {
             const std::uint64_t remaining = source_.bytes - position_;
@@ -229,7 +229,7 @@ public:
     HRESULT STDMETHODCALLTYPE Seek(MFBYTESTREAM_SEEK_ORIGIN SeekOrigin, LONGLONG llSeekOffset,
                                    DWORD, QWORD* pqwCurrentPosition) override {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (closed_) return MF_E_SHUTDOWN;
+        if (closed_.load(std::memory_order_acquire)) return MF_E_SHUTDOWN;
         std::uint64_t base = 0;
         if (SeekOrigin == msoCurrent) base = position_;
         else if (SeekOrigin != msoBegin) return E_INVALIDARG;
@@ -250,6 +250,8 @@ public:
     HRESULT STDMETHODCALLTYPE Flush() override { return S_OK; }
     HRESULT STDMETHODCALLTYPE Close() override {
         closed_.store(true, std::memory_order_release);
+        std::lock_guard<std::mutex> lock(mutex_);
+        source_.read = nullptr;
         return S_OK;
     }
 
@@ -453,7 +455,7 @@ struct MfVideoPlayer::Impl {
     bool balancedMode = false;
     bool frameDirty = false;
     bool resizeDirty = false;
-    bool stopping = false;
+    std::atomic<bool> stopping{false};
 
     std::atomic<bool> running{false};
     std::atomic<bool> ready{false};
@@ -497,7 +499,7 @@ struct MfVideoPlayer::Impl {
     void Stop() {
         {
             std::lock_guard<std::mutex> lock(stateMutex);
-            stopping = true;
+            stopping.store(true, std::memory_order_release);
         }
         Wake();
         if (worker.joinable()) worker.join();
@@ -562,7 +564,7 @@ bool MfVideoPlayer::Start(HWND host, const std::string& mediaPathOrUrl,
     impl_->volume = std::clamp(volume, 0, 100);
     impl_->paused = paused;
     impl_->balancedMode = balancedMode;
-    impl_->stopping = false;
+    impl_->stopping.store(false, std::memory_order_release);
     impl_->ready.store(false, std::memory_order_relaxed);
     impl_->healthy.store(false, std::memory_order_relaxed);
     impl_->exited.store(false, std::memory_order_relaxed);
@@ -792,7 +794,7 @@ bool MfVideoPlayer::Start(HWND host, const std::string& mediaPathOrUrl,
             bool errored = false;
             HRESULT errorHr = S_OK;
             for (;;) {
-                if (self->stopping || Cancelled(cancellation)) break;
+                if (self->stopping.load(std::memory_order_acquire) || Cancelled(cancellation)) break;
                 {
                     std::unique_lock<std::mutex> lock(notifyState->mutex);
                     canPlay = notifyState->canPlay;
@@ -804,7 +806,7 @@ bool MfVideoPlayer::Start(HWND host, const std::string& mediaPathOrUrl,
                 if (std::chrono::steady_clock::now() >= waitUntil) break;
             }
 
-            if (self->stopping || Cancelled(cancellation) || errored || !canPlay) {
+            if (self->stopping.load(std::memory_order_acquire) || Cancelled(cancellation) || errored || !canPlay) {
                 if (byteStream) byteStream->Close();
                 engine->Shutdown();
                 finishInit(false,
@@ -837,7 +839,7 @@ bool MfVideoPlayer::Start(HWND host, const std::string& mediaPathOrUrl,
                 if (tick != S_OK && allowFirstTickWait) {
                     const ULONGLONG frameWaitEnd = GetTickCount64() + 1000;
                     while (tick != S_OK && GetTickCount64() < frameWaitEnd &&
-                           !self->stopping && !Cancelled(cancellation)) {
+                           !self->stopping.load(std::memory_order_acquire) && !Cancelled(cancellation)) {
                         Sleep(5);
                         tick = engine->OnVideoStreamTick(&pts);
                     }
@@ -900,7 +902,7 @@ bool MfVideoPlayer::Start(HWND host, const std::string& mediaPathOrUrl,
 
                 {
                     std::lock_guard<std::mutex> lock(self->stateMutex);
-                    wantStop = self->stopping;
+                    wantStop = self->stopping.load(std::memory_order_acquire);
                     wantPaused = self->paused;
                     wantCover = self->cover;
                     wantVol = self->volume;
@@ -1019,7 +1021,7 @@ bool MfVideoPlayer::Start(HWND host, const std::string& mediaPathOrUrl,
                 {
                     std::lock_guard<std::mutex> lock(self->stateMutex);
                     pauseNow = self->paused;
-                    pendingChanges = self->stopping || self->resizeDirty || self->frameDirty;
+                    pendingChanges = self->stopping.load(std::memory_order_acquire) || self->resizeDirty || self->frameDirty;
                 }
                 {
                     std::lock_guard<std::mutex> slock(self->saveMutex);

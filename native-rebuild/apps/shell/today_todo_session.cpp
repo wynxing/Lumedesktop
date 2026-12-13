@@ -1,6 +1,7 @@
 #include "apps/shell/today_todo_session.h"
 #include "apps/shell/widget_session_common.h"
 #include "apps/shell/picker_graphics.h"
+#include "core/widget/widget_descriptor.h"
 #include "core/widget/widget_preferences_store.h"
 #include "platform/windows/local_settings_file_store.h"
 #include "platform/windows/today_todo/today_todo_view.h"
@@ -17,7 +18,8 @@ namespace lume::shell {
 using namespace platform::windows;
 namespace {
 // It can be dragged narrower than the other widgets, down to 220 DIP.
-constexpr widget::Limits Limits{400,190,220,152,720,720};
+const auto& descriptor=widget::DescriptorFor(widget::WidgetKind::TodayTodo);
+const auto& Limits=descriptor.limits;
 constexpr UINT_PTR DateTimer=0xA11;
 
 }
@@ -52,10 +54,9 @@ struct TodayTodoSession::Impl {
     std::wstring EditColor(HWND owner){
         if(root!=this)return root->EditColor(owner);
         if(stopped||applying||!owner||!IsWindow(owner))return State();
-        PickerGraphics graphics;
-        LumeWidgetColor color{static_cast<BYTE>((prefs.panelColor>>16)&255),static_cast<BYTE>((prefs.panelColor>>8)&255),static_cast<BYTE>(prefs.panelColor&255),255};
-        if(!graphics.Ready()||!LumeWidgetColorPicker::Show(owner,color,RGB(44,44,46))||stopped)return State();
-        auto next=prefs;next.solid=true;next.panelColor=(color.red<<16)|(color.green<<8)|color.blue;
+        int rgb=prefs.panelColor,alpha=255;
+        if(!PickWidgetColor(owner,rgb,alpha,RGB(44,44,46),false)||stopped)return State();
+        auto next=prefs;next.solid=true;next.panelColor=rgb;
         const bool saved=Apply(next);return State(true,saved);
     }
     bool Enabled()const{if(prefs.enabled)return true;for(const auto& child:children)if(child&&child->prefs.enabled)return true;return false;}

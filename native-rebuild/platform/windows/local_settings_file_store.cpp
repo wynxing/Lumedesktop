@@ -290,7 +290,6 @@ bool ApplyPendingDataMove(std::string& error) {
     return true;
 }
 std::string GetApplicationSettingsPath() { return PreferencesPath(L"application-settings.json"); }
-std::string GetDiagnosticsPath() { return PreferencesPath(L"diagnostics.json"); }
 std::string GetAccountRootPath() { return PathUnderLume(L"Account", true); }
 
 }  // namespace lume::platform::windows

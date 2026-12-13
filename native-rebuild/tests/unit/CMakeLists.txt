@@ -18,10 +18,6 @@ set_target_properties(lume-control-center-native-test PROPERTIES RUNTIME_OUTPUT_
 lume_enable_native_warnings(lume-control-center-native-test)
 add_test(NAME lume-control-center-native-test COMMAND lume-control-center-native-test)
 set_tests_properties(lume-control-center-native-test PROPERTIES TIMEOUT 30 RUN_SERIAL TRUE)
-add_executable(lume-diagnostics-collector-test diagnostics_collector_test.cpp)
-target_link_libraries(lume-diagnostics-collector-test PRIVATE lume-core)
-lume_enable_native_warnings(lume-diagnostics-collector-test)
-add_test(NAME lume-diagnostics-collector-test COMMAND lume-diagnostics-collector-test)
 
 add_executable(lume-icon-art-test icon_art_test.cpp)
 target_link_libraries(lume-icon-art-test PRIVATE lume-widget-ui gdiplus)
@@ -1118,6 +1114,7 @@ endif()
 lume_enable_native_warnings(lume-calendar-todo-resource-probe)
 
 # Offscreen production-HLSL regression; WARP makes this independent of capture
+# permissions, desktop contents, and the shared material DLL lifecycle.
 add_executable(lume-widget-canvas-test widget_canvas_test.cpp)
 add_executable(lume-almanac-view-test almanac_view_test.cpp)
 add_executable(lume-today-todo-session-test today_todo_session_test.cpp)
@@ -1283,13 +1280,6 @@ target_include_directories(lume-widget-session-common-test PRIVATE ${PROJECT_SOU
 target_link_libraries(lume-widget-session-common-test PRIVATE lume-core user32)
 lume_enable_native_warnings(lume-widget-session-common-test)
 add_test(NAME lume-widget-session-common-test COMMAND lume-widget-session-common-test)
-
-add_executable(lume-diagnostic-operations-test diagnostic_operations_test.cpp ${PROJECT_SOURCE_DIR}/apps/shell/diagnostic_operations.cpp)
-target_compile_definitions(lume-diagnostic-operations-test PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
-target_include_directories(lume-diagnostic-operations-test PRIVATE ${PROJECT_SOURCE_DIR})
-target_link_libraries(lume-diagnostic-operations-test PRIVATE lume-core)
-lume_enable_native_warnings(lume-diagnostic-operations-test)
-add_test(NAME lume-diagnostic-operations-test COMMAND lume-diagnostic-operations-test)
 
 add_executable(lume-diagnostic-report-test diagnostic_report_test.cpp)
 target_compile_definitions(lume-diagnostic-report-test PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00 WINVER=0x0A00)

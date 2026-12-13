@@ -186,6 +186,50 @@ bool TaskbarXamlReady() {
     const auto tray = FindWindowW(L"Shell_TrayWnd", nullptr);
     return tray && FindWindowExW(tray, nullptr, L"Windows.UI.Composition.DesktopWindowContentBridge", nullptr);
 }
+thread_local HANDLE gXamlWakeEvent = nullptr;
+void CALLBACK OnXamlObjectEvent(HWINEVENTHOOK, DWORD, HWND, LONG, LONG, DWORD, DWORD) {
+    if (gXamlWakeEvent) SetEvent(gXamlWakeEvent);
+}
+Error WaitForTaskbarXaml(std::uint32_t timeoutMs, const std::atomic_bool& cancel, bool recovery) {
+    if (TaskbarXamlReady() || !timeoutMs) return Error::None;
+    const auto until = GetTickCount64() + timeoutMs;
+    const HANDLE wake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    gXamlWakeEvent = wake;
+    HWINEVENTHOOK hook = nullptr;
+    if (const auto tray = FindWindowW(L"Shell_TrayWnd", nullptr)) {
+        DWORD explorerPid = 0;
+        GetWindowThreadProcessId(tray, &explorerPid);
+        if (explorerPid) {
+            hook = SetWinEventHook(EVENT_OBJECT_CREATE, EVENT_OBJECT_SHOW, nullptr, &OnXamlObjectEvent,
+                                   explorerPid, 0, WINEVENT_OUTOFCONTEXT);
+        }
+    }
+    while (!TaskbarXamlReady()) {
+        if (!recovery && cancel) {
+            if (hook) UnhookWinEvent(hook);
+            gXamlWakeEvent = nullptr;
+            if (wake) CloseHandle(wake);
+            return Error::Cancelled;
+        }
+        const auto now = GetTickCount64();
+        if (now >= until) break;
+        const DWORD remaining = static_cast<DWORD>((std::min)(100ULL, until - now));
+        if (wake) {
+            MsgWaitForMultipleObjectsEx(1, &wake, remaining, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+        } else {
+            MsgWaitForMultipleObjectsEx(0, nullptr, remaining, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+        }
+        MSG msg{};
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+    if (hook) UnhookWinEvent(hook);
+    gXamlWakeEvent = nullptr;
+    if (wake) CloseHandle(wake);
+    return Error::None;
+}
 }
 struct TaskbarCoreProcess::Impl {
     Impl(const std::atomic_bool& cancellation, Prepare factory, TaskbarCoreTimings limits, TaskbarCoreProcessApi calls)
@@ -218,6 +262,10 @@ struct TaskbarCoreProcess::Impl {
     }
     void Close() {
         StopGuard();
+        if (statusChange && statusChange != INVALID_HANDLE_VALUE) {
+            FindCloseChangeNotification(statusChange);
+        }
+        statusChange = nullptr;
         if (process) { CloseHandle(process); process = nullptr; }
         if (job) { CloseHandle(job); job = nullptr; }
         pid = 0; ready = false; closeRequested = false;
@@ -263,9 +311,18 @@ struct TaskbarCoreProcess::Impl {
                     reportedFailure = Error::CoreAttachTimeout;
                 return FailureOr(diagnosticsFile.empty() ? Error::CoreStart : Error::CoreAttachTimeout);
             }
-            const auto waited = api.wait(process, timings.waitSliceMs);
-            if (waited == WAIT_OBJECT_0) { LogExit("exited before ready"); return UnexpectedExit(); }
-            if (waited != WAIT_TIMEOUT) return Error::CoreStart;
+            const DWORD slice = timings.waitSliceMs ? timings.waitSliceMs : 50;
+            if (api.wait == &WaitForSingleObject && statusChange && statusChange != INVALID_HANDLE_VALUE) {
+                HANDLE handles[2]{process, statusChange};
+                const auto waited = WaitForMultipleObjects(2, handles, FALSE, slice);
+                if (waited == WAIT_OBJECT_0) { LogExit("exited before ready"); return UnexpectedExit(); }
+                if (waited == WAIT_OBJECT_0 + 1) { FindNextChangeNotification(statusChange); continue; }
+                if (waited != WAIT_TIMEOUT) return Error::CoreStart;
+            } else {
+                const auto waited = api.wait(process, slice);
+                if (waited == WAIT_OBJECT_0) { LogExit("exited before ready"); return UnexpectedExit(); }
+                if (waited != WAIT_TIMEOUT) return Error::CoreStart;
+            }
         }
     }
     Error FailureOr(Error fallback) const {
@@ -306,17 +363,22 @@ struct TaskbarCoreProcess::Impl {
         Close();
         reportedFailure = Error::None;
         if (!recovery && cancel) return Error::Cancelled;
-        // Give Explorer's XAML taskbar time to appear rather than letting the
-        // core fail on it; past the limit the core still starts and retries.
-        for (const auto until = GetTickCount64() + timings.xamlWaitMs; !TaskbarXamlReady() && GetTickCount64() < until;) {
-            if (!recovery && cancel) return Error::Cancelled;
-            Sleep(100);
+        // Wait for Explorer's XAML taskbar island via WinEvent notification rather
+        // than polling; past the limit the core still starts and attaches.
+        if (const auto waitErr = WaitForTaskbarXaml(timings.xamlWaitMs, cancel, recovery); waitErr != Error::None) {
+            return waitErr;
         }
         if (!TaskbarXamlReady()) diag::Log("taskbar", "taskbar XAML not ready after wait; starting core anyway");
         TaskbarCoreLaunch launch;
         const auto prepared = prepare ? prepare(recovery, launch) : Error::MissingPayload;
         if (prepared != Error::None) return prepared;
         diagnosticsFile = launch.diagnosticsFile;
+        if (!diagnosticsFile.empty() && diagnosticsFile.has_parent_path()) {
+            const HANDLE handle = FindFirstChangeNotificationW(
+                diagnosticsFile.parent_path().c_str(), FALSE,
+                FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_SIZE);
+            statusChange = (handle != INVALID_HANDLE_VALUE) ? handle : nullptr;
+        }
         launchExplorerPid = CurrentExplorerPid();
         job = api.createJob(nullptr, nullptr);
         if (!job) return Error::CoreStart;
@@ -399,7 +461,7 @@ struct TaskbarCoreProcess::Impl {
     Prepare prepare;
     TaskbarCoreTimings timings;
     TaskbarCoreProcessApi api;
-    HANDLE process = nullptr, job = nullptr;
+    HANDLE process = nullptr, job = nullptr, statusChange = nullptr;
     DWORD pid = 0;
     DWORD launchExplorerPid = 0;
     std::filesystem::path diagnosticsFile;
@@ -437,4 +499,10 @@ bool TaskbarCoreProcess::ReloadResolved() const {
         current && current != impl_->launchExplorerPid;
 }
 std::uintptr_t TaskbarCoreProcess::ExitSignal() const { return reinterpret_cast<std::uintptr_t>(impl_->process); }
+std::uintptr_t TaskbarCoreProcess::StatusSignal() const { return reinterpret_cast<std::uintptr_t>(impl_->statusChange); }
+void TaskbarCoreProcess::AcknowledgeStatusSignal() {
+    if (impl_->statusChange && impl_->statusChange != INVALID_HANDLE_VALUE) {
+        FindNextChangeNotification(impl_->statusChange);
+    }
+}
 }  // namespace lume::platform::windows

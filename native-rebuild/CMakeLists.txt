@@ -42,7 +42,6 @@ set(lume_acceptance_probe_targets
   lume-organizer-collapse-test
   lume-dock-application-layer-test
   lume-launchpad-collection-test
-  lume-diagnostics-collector-test
   lume-application-settings-protocol-test lume-application-settings-service-test
   lume-application-settings-update-test lume-application-settings-file-test lume-application-settings-session-test
   lume-application-settings-installer-test
