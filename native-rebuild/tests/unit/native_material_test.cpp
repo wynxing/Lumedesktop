@@ -1,4 +1,5 @@
 #include "platform/windows/material/material_api.h"
+#include "platform/windows/material/desktop-window.h"
 #include "platform/windows/material/widget_material_runtime.h"
 #include "platform/windows/lume_window_ids.h"
 #include "material_release_wait.h"
@@ -75,6 +76,7 @@ void ContinuousMoveScenario(HWND owner, LumeMaterialHandle handle, LumeMaterialI
    Expect(SetWindowPos(owner,nullptr,original.left+dx,original.top,0,0,
           SWP_NOZORDER|SWP_NOACTIVATE|SWP_NOSIZE)!=FALSE,"move native owner continuously");
  };
+ bool shortDrag=false;
  const auto sample=[&]{
    HWND currentSurface=SurfaceFor(owner);
    RECT current{};
@@ -84,14 +86,23 @@ void ContinuousMoveScenario(HWND owner, LumeMaterialHandle handle, LumeMaterialI
           "glass remains visible during movement");
    if(currentSurface!=previousSurface)++handoffs;
    if(!EqualRect(&previousCanvas,&current)){
+     if(shortDrag){
+       RECT liveOwner{};GetWindowRect(owner,&liveOwner);
+       std::cerr<<material<<" short-drag canvas move: prevSurf="<<previousSurface<<" curSurf="<<currentSurface
+                <<" prev=["<<previousCanvas.left<<","<<previousCanvas.top<<","<<previousCanvas.right<<","<<previousCanvas.bottom<<"]"
+                <<" cur=["<<current.left<<","<<current.top<<","<<current.right<<","<<current.bottom<<"]"
+                <<" owner=["<<liveOwner.left<<","<<liveOwner.top<<","<<liveOwner.right<<","<<liveOwner.bottom<<"]\n";
+     }
      ++canvasMoves;
      if(currentSurface==previousSurface)++visibleMoves;
    }
    previousSurface=currentSurface;
    previousCanvas=current;
  };
+ shortDrag=true;
  for(int dx=2;dx<=32;dx+=2){move(direction*dx);Pump(12);sample();}
  Pump(80);sample();
+ shortDrag=false;
  Expect(canvasMoves==0,"short drag keeps the same canvas bounds");
  move(0);Pump(80);sample();
  // This screen point is well inside the lens at both ends of the fast path.
@@ -145,12 +156,23 @@ void ExplicitCanvasScenario(LumeMaterialAttachFn attach,LumeMaterialUpdateFn upd
  p.contentPixels=pixels;p.contentPixelWidth=p.contentPixelHeight=2;p.contentGeneration=1;
  const auto handle=attach(&p);Expect(handle!=0,"V7 lens and foreground attach");
  LumeMaterialStatus status{};status.size=sizeof(status);
- const auto waitCanvas=[&](unsigned after,auto ready){
-   RECT canvas{};bool complete=false;
+ const auto waitCanvas=[&](unsigned after,auto ready,const char* stage="v7"){
+   RECT canvas{};bool complete=false;HWND lastSurface=nullptr;BOOL rectOk=FALSE;DWORD rectErr=0;
    for(int n=0;n<100;++n){
      Pump(20);Expect(inspect(handle,&status)!=0,"inspect V7 material canvas");
      if(status.failed)break;
-     if(status.frameReady&&status.frames>after&&GetWindowRect(SurfaceFor(owner),&canvas)&&ready(canvas)){complete=true;break;}
+     lastSurface=SurfaceFor(owner);
+     SetLastError(0);
+     rectOk=GetWindowRect(lastSurface,&canvas);
+     rectErr=GetLastError();
+     if(status.frameReady&&status.frames>after&&rectOk&&ready(canvas)){complete=true;break;}
+   }
+   if(!complete||status.failed){
+     std::cerr<<"V7 waitCanvas fail stage="<<stage<<" after="<<after
+              <<" frames="<<status.frames<<" ready="<<status.frameReady<<" failed="<<status.failed
+              <<" lastError="<<status.lastError<<" surf="<<lastSurface<<" rectOk="<<rectOk
+              <<" rectErr="<<rectErr<<" canvas=["<<canvas.left<<","<<canvas.top<<","<<canvas.right<<","<<canvas.bottom<<"]\n";
+     SetLastError(rectErr);
    }
    Expect(complete&&!status.failed,"V7 material presents with its complete visible envelope");
    Expect(Contains(desktop,canvas),"V7 composition canvas never extends beyond the virtual desktop");
@@ -165,7 +187,7 @@ void ExplicitCanvasScenario(LumeMaterialAttachFn attach,LumeMaterialUpdateFn upd
  const auto visiblePart=[&](const RECT& bounds){RECT visible{};IntersectRect(&visible,&bounds,&desktop);return visible;};
  const RECT explicitLens=visiblePart(screenRect(-40,10,260,110));
  const RECT explicitContent=visiblePart(screenRect(-20,10,260,110));
- waitCanvas(0,[&](const RECT& canvas){return Contains(canvas,explicitLens)&&Contains(canvas,explicitContent);});
+ waitCanvas(0,[&](const RECT& canvas){return Contains(canvas,explicitLens)&&Contains(canvas,explicitContent);},"initial");
 
  // The material worker must keep a click-through foreground between the
  // widget and its glass, including its normal post-frame restack path.
@@ -177,12 +199,12 @@ void ExplicitCanvasScenario(LumeMaterialAttachFn attach,LumeMaterialUpdateFn upd
  Expect(SetWindowPos(display,owner,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_NOOWNERZORDER|SWP_SHOWWINDOW)!=FALSE,
         "foreground companion placed directly below its owner");
  PostMessageW(SurfaceFor(owner),lume::window_ids::GlassRestackMessage,0,0);
- waitCanvas(status.frames,[&](const RECT&){return GetWindow(owner,GW_HWNDNEXT)==display&&GetWindow(display,GW_HWNDNEXT)==SurfaceFor(owner);});
+ waitCanvas(status.frames,[&](const RECT&){return GetWindow(owner,GW_HWNDNEXT)==display&&GetWindow(display,GW_HWNDNEXT)==SurfaceFor(owner);},"companion-attach");
  Pump(100);
  Expect(GetWindow(display,GW_HWNDNEXT)==SurfaceFor(owner),"normal material frames preserve foreground companion order");
  DestroyWindow(display);
  PostMessageW(SurfaceFor(owner),lume::window_ids::GlassRestackMessage,0,0);
- waitCanvas(status.frames,[&](const RECT&){return GetWindow(owner,GW_HWNDNEXT)==SurfaceFor(owner);});
+ waitCanvas(status.frames,[&](const RECT&){return GetWindow(owner,GW_HWNDNEXT)==SurfaceFor(owner);},"companion-destroy");
 
  // The future endpoint lies outside the owner. It must be reserved before
  // playback begins, and the same canvas must survive the complete trajectory.
@@ -199,7 +221,7 @@ void ExplicitCanvasScenario(LumeMaterialAttachFn attach,LumeMaterialUpdateFn upd
  const RECT last=visiblePart(screenRect(180,10,220,110));
  const auto beforeTimeline=status.frames;
  Expect(update(handle,&p)!=0,"V7 foreground timeline accepted");
- const RECT reserved=waitCanvas(beforeTimeline,[&](const RECT& canvas){return Contains(canvas,first)&&Contains(canvas,last);});
+ const RECT reserved=waitCanvas(beforeTimeline,[&](const RECT& canvas){return Contains(canvas,first)&&Contains(canvas,last);},"timeline");
  const auto until=GetTickCount64()+1100;
  while(GetTickCount64()<until){
    Pump(40);RECT current{};
@@ -213,10 +235,10 @@ void ExplicitCanvasScenario(LumeMaterialAttachFn attach,LumeMaterialUpdateFn upd
  p.lensOverride=2;QueryPerformanceCounter(&now);p.timelineStart=now.QuadPart+frequency.QuadPart/5;
  const auto beforeAnchor=status.frames;
  Expect(update(handle,&p)!=0,"anchored V7 timeline accepted");
- const RECT anchored=waitCanvas(beforeAnchor,[&](const RECT& canvas){return Contains(canvas,first)&&Contains(canvas,last);});
+ const RECT anchored=waitCanvas(beforeAnchor,[&](const RECT& canvas){return Contains(canvas,first)&&Contains(canvas,last);},"anchored-init");
  Expect(SetWindowPos(owner,nullptr,left+70,top+30,260,190,SWP_NOZORDER|SWP_NOACTIVATE)!=FALSE,
         "move owner independently of anchored material timeline");
- waitCanvas(status.frames,[&](const RECT& canvas){return EqualRect(&canvas,&anchored)!=FALSE;});
+ waitCanvas(status.frames,[&](const RECT& canvas){return EqualRect(&canvas,&anchored)!=FALSE;},"anchored-moved");
 
  // Use a real shared monitor edge when the machine has one. The owner sits
  // mostly on one display, while the explicit lens and its foreground cross
@@ -474,6 +496,96 @@ int main(int argc,char**argv){
    ExpectShellSafeSurface(owner2,p.bottomInset);
    detach(restarted);
    Expect(material_test::Released(statistics,s,Pump),"restarted material releases all resources");
+ }
+ {
+   const auto setWallpaper=Resolve<LumeMaterialSetWallpaperFn>(module,"LumeMaterialSetWallpaper");
+   Expect(setWallpaper!=nullptr,"direct wallpaper feed ABI present");
+   const RECT mon=monitorBounds.empty()?RECT{0,0,1280,720}:monitorBounds.front();
+   std::vector<uint32_t> wall(64u*64u,0xff336699u);
+   Expect(setWallpaper(99,&mon,wall.data(),64,64,64,64,1)!=0,"direct wallpaper feed accepted");
+   std::vector<HWND> multiOwners;
+   std::vector<LumeMaterialHandle> multiHandles;
+   for(int i=0;i<8;++i){
+     HWND w=CreateWindowExW(WS_EX_LAYERED|WS_EX_TOOLWINDOW,L"STATIC",L"",WS_POPUP,
+         mon.left+40+i*60,mon.top+40,140,120,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
+     Expect(w!=nullptr,"multi-widget glass owner created");
+     SetLayeredWindowAttributes(w,0,1,LWA_ALPHA);ShowWindow(w,SW_SHOWNOACTIVATE);
+     LumeMaterialParameters mp{};mp.size=sizeof(mp);mp.owner=w;mp.frosted=(i%2);mp.opticalProfile=mp.frosted?1u:6u;
+     mp.lightForeground=1;mp.cornerRadius=12.f;mp.backdropPreference=LumeMaterialBackdropSharedKawase;
+     const auto h=attach(&mp);Expect(h!=0,"multi-widget glass attaches");
+     multiOwners.push_back(w);multiHandles.push_back(h);
+   }
+   HWND popupOwner=CreateWindowExW(WS_EX_LAYERED|WS_EX_TOOLWINDOW,L"STATIC",L"",WS_POPUP,
+       mon.left+80,mon.top+200,220,100,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
+   Expect(popupOwner!=nullptr,"DWM popup owner created");
+   SetLayeredWindowAttributes(popupOwner,0,1,LWA_ALPHA);ShowWindow(popupOwner,SW_SHOWNOACTIVATE);
+   LumeMaterialParameters pp{};pp.size=sizeof(pp);pp.owner=popupOwner;pp.frosted=2;pp.opticalProfile=1;
+   pp.lightForeground=1;pp.cornerRadius=8.f;pp.backdropPreference=LumeMaterialBackdropPopupDwm;
+   const auto popupHandle=attach(&pp);Expect(popupHandle!=0,"DWM popup attaches");
+   multiOwners.push_back(popupOwner);multiHandles.push_back(popupHandle);
+   bool multiReady=false;
+   for(int n=0;n<150;++n){
+     Pump(20);
+     bool allFrames=true;
+     for(auto h:multiHandles){LumeMaterialStatus ms{};ms.size=sizeof(ms);if(!inspect(h,&ms)||ms.failed||!ms.frameReady){allFrames=false;break;}}
+     if(allFrames&&statistics(&s)&&s.users==9&&s.devices==1&&s.renderThreads==1&&s.dwmAcrylicUsers==1){multiReady=true;break;}
+   }
+   Expect(multiReady,"8 overlapped widgets + 1 DWM popup present concurrently on 1 render thread");
+   const uint32_t fallbackPerScenePx=s.perScenePixels;
+   const uint32_t fallbackCaptures=s.captures;
+   std::cout<<"PASS multi-widget fallback pipeline: users="<<s.users<<" threads="<<s.renderThreads
+            <<" sharedBackdropPx="<<s.sharedBackdropPixels<<" perScenePx="<<fallbackPerScenePx
+            <<" dwmPopups="<<s.dwmAcrylicUsers<<" captures="<<fallbackCaptures<<'\n';
+   for(auto h:multiHandles)detach(h);
+   for(auto w:multiOwners)DestroyWindow(w);
+   Expect(material_test::Released(statistics,s,Pump),"multi-widget fallback test releases all GPU and thread resources");
+
+   // Hide leftover test windows so desktop-only shared Kawase path is exercised cleanly.
+   ShowWindow(owner,SW_HIDE);ShowWindow(owner2,SW_HIDE);ShowWindow(background,SW_HIDE);
+   std::vector<HWND> sharedOwners;
+   std::vector<LumeMaterialHandle> sharedHandles;
+   for(int i=0;i<8;++i){
+     const int col=i%4,row=i/4;
+     HWND w=CreateWindowExW(WS_EX_LAYERED|WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE,L"STATIC",L"",WS_POPUP,
+         mon.left+20+col*140,mon.top+20+row*130,60,50,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
+     Expect(w!=nullptr,"shared Kawase widget owner created");
+     SetLayeredWindowAttributes(w,0,1,LWA_ALPHA);
+     SetWindowPos(w,lume::DesktopInsertAfter(w),0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_SHOWWINDOW);
+     LumeMaterialParameters mp{};mp.size=sizeof(mp);mp.owner=w;mp.frosted=(i%2);mp.opticalProfile=mp.frosted?1u:6u;
+     mp.lightForeground=1;mp.cornerRadius=12.f;mp.backdropPreference=LumeMaterialBackdropSharedKawase;
+     const auto h=attach(&mp);Expect(h!=0,"shared Kawase widget attaches");
+     sharedOwners.push_back(w);sharedHandles.push_back(h);
+   }
+   HWND sharedPopup=CreateWindowExW(WS_EX_LAYERED|WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE,L"STATIC",L"",WS_POPUP,
+       mon.left+20,mon.top+280,180,80,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
+   Expect(sharedPopup!=nullptr,"shared-run DWM popup owner created");
+   SetLayeredWindowAttributes(sharedPopup,0,1,LWA_ALPHA);ShowWindow(sharedPopup,SW_SHOWNOACTIVATE);
+   LumeMaterialParameters sp{};sp.size=sizeof(sp);sp.owner=sharedPopup;sp.frosted=2;sp.opticalProfile=1;
+   sp.lightForeground=1;sp.cornerRadius=8.f;sp.backdropPreference=LumeMaterialBackdropPopupDwm;
+   const auto sharedPopupHandle=attach(&sp);Expect(sharedPopupHandle!=0,"shared-run DWM popup attaches");
+   sharedOwners.push_back(sharedPopup);sharedHandles.push_back(sharedPopupHandle);
+   bool sharedReady=false;
+   for(int n=0;n<150;++n){
+     Pump(20);
+     bool allFrames=true;
+     for(auto h:sharedHandles){LumeMaterialStatus ms{};ms.size=sizeof(ms);if(!inspect(h,&ms)||ms.failed||!ms.frameReady){allFrames=false;break;}}
+     if(allFrames&&statistics(&s)&&s.users==9&&s.devices==1&&s.renderThreads==1&&s.dwmAcrylicUsers==1&&s.sharedBackdropPixels>0){sharedReady=true;break;}
+   }
+   Expect(sharedReady,"8 desktop-only Kawase widgets + 1 DWM popup present concurrently on 1 render thread");
+   Expect(s.perScenePixels==0&&s.captures<=1,"shared Kawase eliminates per-widget scenes and caps desktop capture at <=1");
+   const uint64_t fallbackSceneBytes=static_cast<uint64_t>(fallbackPerScenePx)*4u*4u/3u;
+   const uint64_t sharedBackdropBytes=static_cast<uint64_t>(s.sharedBackdropPixels)*4u*4u/3u;
+   const double reductionPct=fallbackPerScenePx>0
+       ?(1.0-static_cast<double>(s.sharedBackdropPixels)/static_cast<double>(fallbackPerScenePx))*100.0:0.0;
+   std::cout<<"PASS multi-widget shared pipeline: users="<<s.users<<" threads="<<s.renderThreads
+            <<" sharedBackdropPx="<<s.sharedBackdropPixels<<" sharedBackdropBytes="<<sharedBackdropBytes
+            <<" perScenePx="<<s.perScenePixels<<" dwmPopups="<<s.dwmAcrylicUsers<<" captures="<<s.captures
+            <<" fallbackPerScenePx="<<fallbackPerScenePx<<" fallbackSceneBytes="<<fallbackSceneBytes
+            <<" fallbackCaptures="<<fallbackCaptures<<" backdropReductionPct="<<reductionPct<<'\n';
+   for(auto h:sharedHandles)detach(h);
+   for(auto w:sharedOwners)DestroyWindow(w);
+   setWallpaper(99,nullptr,nullptr,0,0,0,0,0);
+   Expect(material_test::Released(statistics,s,Pump),"multi-widget shared test releases all GPU and thread resources");
  }
  DestroyWindow(owner);DestroyWindow(owner2);DestroyWindow(background);FreeLibrary(module);
  // The cleanup worker pins its code for process lifetime, including if an OS

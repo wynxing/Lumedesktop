@@ -24,7 +24,9 @@ int wmain(int argc, wchar_t** argv) {
         Shader{"liquidStudio", studio.pixelShader, "ps_5_0"},
         Shader{"sceneBlit", "Texture2D t:register(t0); SamplerState s:register(s0); float4 main(float4 p:SV_POSITION,float2 uv:TEXCOORD0):SV_TARGET{return t.Sample(s,uv);}", "ps_5_0"},
         Shader{"contentBlit", "Texture2D t:register(t0); SamplerState s:register(s0); cbuffer C:register(b1){float4 k;}; float4 main(float4 p:SV_POSITION,float2 uv:TEXCOORD0):SV_TARGET{return t.Sample(s,uv)*k.x;}", "ps_5_0"},
-        Shader{"sceneClear", "float4 main(float4 p:SV_POSITION):SV_TARGET{return 0;}", "ps_5_0"}}) {
+        Shader{"sceneClear", "float4 main(float4 p:SV_POSITION):SV_TARGET{return 0;}", "ps_5_0"},
+        Shader{"kawaseDown", "Texture2D t:register(t0); SamplerState s:register(s0); cbuffer K:register(b0){float2 halfPixel; float2 pad;}; float4 main(float4 p:SV_POSITION,float2 uv:TEXCOORD0):SV_TARGET{float4 sum=t.SampleLevel(s,uv,0)*4.0; sum+=t.SampleLevel(s,uv-halfPixel,0); sum+=t.SampleLevel(s,uv+halfPixel,0); sum+=t.SampleLevel(s,uv+float2(halfPixel.x,-halfPixel.y),0); sum+=t.SampleLevel(s,uv-float2(halfPixel.x,-halfPixel.y),0); return sum/8.0;}", "ps_5_0"},
+        Shader{"kawaseUp", "Texture2D t:register(t0); SamplerState s:register(s0); cbuffer K:register(b0){float2 halfPixel; float2 pad;}; float4 main(float4 p:SV_POSITION,float2 uv:TEXCOORD0):SV_TARGET{float4 sum=t.SampleLevel(s,uv+float2(-halfPixel.x*2.0,0.0),0); sum+=t.SampleLevel(s,uv+float2(-halfPixel.x,halfPixel.y),0)*2.0; sum+=t.SampleLevel(s,uv+float2(0.0,halfPixel.y*2.0),0); sum+=t.SampleLevel(s,uv+float2(halfPixel.x,halfPixel.y),0)*2.0; sum+=t.SampleLevel(s,uv+float2(halfPixel.x*2.0,0.0),0); sum+=t.SampleLevel(s,uv+float2(halfPixel.x,-halfPixel.y),0)*2.0; sum+=t.SampleLevel(s,uv+float2(0.0,-halfPixel.y*2.0),0); sum+=t.SampleLevel(s,uv+float2(-halfPixel.x,-halfPixel.y),0)*2.0; return sum/12.0;}", "ps_5_0"}}) {
         Microsoft::WRL::ComPtr<ID3DBlob> code, errors;
         const auto hr = D3DCompile(shader.source, std::strlen(shader.source),
             nullptr, nullptr, nullptr, "main", shader.target,

@@ -19,6 +19,9 @@
 
 #include "platform/windows/music_host_client.h"
 #include "platform/windows/organizer/organizer_icon_client.h"
+#include "platform/windows/material/material_api.h"
+#include "platform/windows/material/desktop-window.h"
+#include "platform/windows/material/widget_material_runtime.h"
 
 #include <objbase.h>
 
@@ -697,6 +700,274 @@ void TestNativeNotesWindow() {
     Expect(GetModuleHandleW(L"WebView2Loader.dll") == nullptr,
            "Native NotesPageWindow never loads WebView2Loader.dll");
 }
+
+void TestSharedGlassPipeline() {
+    using namespace lume::platform::windows;
+    struct RestoreDpi {
+        DPI_AWARENESS_CONTEXT prev = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        ~RestoreDpi() { if (prev) SetThreadDpiAwarenessContext(prev); }
+    } dpiGuard;
+    HMODULE glassDll = LoadLibraryW(L"LumeGlass.dll");
+    Expect(glassDll != nullptr, "LumeGlass.dll loads beside lume-v2-tests");
+    auto resolveFn = [glassDll](const char* name, auto& fn) {
+        const FARPROC proc = GetProcAddress(glassDll, name);
+        static_assert(sizeof(fn) == sizeof(proc));
+        std::memcpy(&fn, &proc, sizeof(fn));
+    };
+    LumeMaterialStatisticsFn statsFn = nullptr;
+    LumeMaterialSetWallpaperFn setWallpaperFn = nullptr;
+    resolveFn("LumeMaterialStatistics", statsFn);
+    resolveFn("LumeMaterialSetWallpaper", setWallpaperFn);
+    Expect(statsFn != nullptr && setWallpaperFn != nullptr,
+           "LumeGlass.dll exports statistics and direct wallpaper feed");
+
+    auto waitReleased = [&] {
+        LumeMaterialStatisticsData rel{};
+        rel.size = sizeof(rel);
+        const ULONGLONG releaseDeadline = GetTickCount64() + 3000;
+        while (GetTickCount64() < releaseDeadline) {
+            MSG msg{};
+            while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            if (statsFn(&rel) && rel.users == 0 && rel.renderThreads == 0 &&
+                rel.devices == 0 && rel.captures == 0 && rel.sharedBackdropPixels == 0) {
+                return true;
+            }
+            Sleep(10);
+        }
+        return false;
+    };
+
+    const auto desktopIconsVisible = []() {
+        const HWND shell = GetShellWindow();
+        const HWND progman = shell && lume::IsDesktopHost(shell) ? shell : FindWindowW(L"Progman", nullptr);
+        HWND desktopHost = nullptr;
+        if (progman && lume::IsDesktopHost(progman) &&
+            FindWindowExW(progman, nullptr, L"SHELLDLL_DefView", nullptr)) {
+            desktopHost = progman;
+        }
+        if (!desktopHost) {
+            EnumWindows([](HWND hwnd, LPARAM data) -> BOOL {
+                if (lume::IsDesktopHost(hwnd) &&
+                    FindWindowExW(hwnd, nullptr, L"SHELLDLL_DefView", nullptr)) {
+                    *reinterpret_cast<HWND*>(data) = hwnd;
+                    return FALSE;
+                }
+                return TRUE;
+            }, reinterpret_cast<LPARAM>(&desktopHost));
+        }
+        const HWND iconView = desktopHost ? FindWindowExW(desktopHost, nullptr, L"SHELLDLL_DefView", nullptr) : nullptr;
+        return iconView != nullptr && IsWindowVisible(iconView) != FALSE;
+    };
+
+    DWORD sessionId = 0;
+    ProcessIdToSessionId(GetCurrentProcessId(), &sessionId);
+
+    // 1. Attach 8 non-overlapping desktop widgets on the real monitor bounds
+    //    with a direct static wallpaper feed and verify shared 1/4-res Kawase
+    //    backdrop sampling without per-widget WGC scenes (skipped in headless
+    //    Session 0 where DComp/WGC initialization is unavailable).
+    const HMONITOR primaryMon = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
+    MONITORINFO monInfo{sizeof(monInfo)};
+    Expect(GetMonitorInfoW(primaryMon, &monInfo) != FALSE, "monitor info available for shared Kawase probe");
+    const RECT mon = monInfo.rcMonitor;
+    const uint32_t monW = static_cast<uint32_t>((std::max)(1L, mon.right - mon.left));
+    const uint32_t monH = static_cast<uint32_t>((std::max)(1L, mon.bottom - mon.top));
+    const uint32_t expectedQuarterPx = ((monW + 3u) / 4u) * ((monH + 3u) / 4u);
+
+    std::vector<uint32_t> wallpaperPixels(64u * 64u, 0xff224488u);
+    WidgetMaterialRuntime::SetWallpaper(1, mon, wallpaperPixels.data(), 64, 64, 64, 64, 1);
+
+    std::vector<HWND> kawaseOwners;
+    std::vector<std::unique_ptr<WidgetMaterialRuntime>> kawaseRuntimes;
+    for (int i = 0; i < 8; ++i) {
+        const int col = i % 4;
+        const int row = i / 4;
+        HWND w = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, L"STATIC",
+                                 L"SharedKawaseV2Probe", WS_POPUP,
+                                 mon.left + 20 + col * 140, mon.top + 20 + row * 130, 60, 50,
+                                 nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+        Expect(w != nullptr, "shared Kawase probe window created");
+        SetLayeredWindowAttributes(w, 0, 1, LWA_ALPHA);
+        SetWindowPos(w, lume::DesktopInsertAfter(w), 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        kawaseOwners.push_back(w);
+        auto rt = std::make_unique<WidgetMaterialRuntime>();
+        LumeMaterialParameters p{};
+        p.size = sizeof(p);
+        p.owner = w;
+        p.frosted = 0;
+        p.opticalProfile = 6;
+        p.lightForeground = 1;
+        p.cornerRadius = 8.f;
+        p.backdropPreference = LumeMaterialBackdropSharedKawase;
+        Expect(rt->Attach(p), "shared Kawase desktop widget attaches");
+        kawaseRuntimes.push_back(std::move(rt));
+    }
+
+    LumeMaterialStatisticsData ks{};
+    ks.size = sizeof(ks);
+    bool kawaseReady = false;
+    bool session0Fallback = false;
+    const ULONGLONG kawaseDeadline = GetTickCount64() + 4000;
+    while (GetTickCount64() < kawaseDeadline) {
+        MSG msg{};
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        bool allReady = true;
+        bool anyFallback = false;
+        for (const auto& rt : kawaseRuntimes) {
+            const auto st = rt->State();
+            if (st == WidgetMaterialState::TransparentFallback) {
+                anyFallback = true;
+                allReady = false;
+                break;
+            }
+            if (st != WidgetMaterialState::Ready) {
+                allReady = false;
+                break;
+            }
+        }
+        if (sessionId == 0 && anyFallback) {
+            session0Fallback = true;
+            break;
+        }
+        if (allReady && statsFn(&ks) && ks.users == 8 && ks.renderThreads == 1 &&
+            ks.dwmAcrylicUsers == 0 && ks.sharedBackdropPixels > 0) {
+            kawaseReady = true;
+            break;
+        }
+        Sleep(10);
+    }
+    if (session0Fallback) {
+        std::cout << "SKIP shared-kawase: non-interactive session 0 lacks DComp/WGC\n";
+    } else {
+        Expect(kawaseReady, "8 desktop widgets share 1 Dual Kawase backdrop on 1 render thread");
+        if (ks.sharedBackdropPixels != expectedQuarterPx || ks.perScenePixels != 0) {
+            std::cerr << "shared-kawase mismatch: actualShared=" << ks.sharedBackdropPixels
+                      << " expectedQuarter=" << expectedQuarterPx
+                      << " perScene=" << ks.perScenePixels
+                      << " captures=" << ks.captures << '\n';
+        }
+        Expect(ks.sharedBackdropPixels == expectedQuarterPx && ks.perScenePixels == 0,
+               "shared Kawase uses 1/4-res monitor backdrop with zero per-widget scenes");
+        const bool iconsShown = desktopIconsVisible();
+        Expect(iconsShown ? ks.captures <= 1 : ks.captures == 0,
+               "shared Kawase keeps WGC captures at 0 without desktop icons (or <=1 shared with icons)");
+        std::cout << "shared-kawase users=" << ks.users << " threads=" << ks.renderThreads
+                  << " sharedBackdropPx=" << ks.sharedBackdropPixels << " perScenePx=" << ks.perScenePixels
+                  << " captures=" << ks.captures << " icons=" << (iconsShown ? 1 : 0) << '\n';
+    }
+
+    kawaseRuntimes.clear();
+    for (HWND w : kawaseOwners) DestroyWindow(w);
+    Expect(waitReleased(), "detaching all shared Kawase widgets releases GPU and thread resources");
+
+    // 2. Attach 8 concurrent DWM Acrylic popup surfaces and verify single-thread
+    //    scheduler consolidation (renderThreads == 1, captures == 0, perScenePixels == 0).
+    std::vector<HWND> owners;
+    std::vector<std::unique_ptr<WidgetMaterialRuntime>> runtimes;
+    for (int i = 0; i < 8; ++i) {
+        HWND w = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, L"STATIC",
+                                 L"SharedGlassV2Probe", WS_POPUP, 40 + i * 20, 40, 120, 80,
+                                 nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+        Expect(w != nullptr, "glass probe window created");
+        owners.push_back(w);
+        auto rt = std::make_unique<WidgetMaterialRuntime>();
+        LumeMaterialParameters p{};
+        p.size = sizeof(p);
+        p.owner = w;
+        p.frosted = 2;
+        p.opticalProfile = 1;
+        p.lightForeground = 1;
+        p.cornerRadius = 8.f;
+        p.backdropPreference = LumeMaterialBackdropPopupDwm;
+        Expect(rt->Attach(p), "DWM popup material attaches on shared scheduler");
+        runtimes.push_back(std::move(rt));
+    }
+
+    LumeMaterialStatisticsData s{};
+    s.size = sizeof(s);
+    bool ready = false;
+    const ULONGLONG deadline = GetTickCount64() + 3000;
+    while (GetTickCount64() < deadline) {
+        MSG msg{};
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        if (statsFn(&s) && s.users == 8 && s.renderThreads == 1 && s.dwmAcrylicUsers == 8) {
+            ready = true;
+            break;
+        }
+        Sleep(10);
+    }
+    Expect(ready, "8 concurrent glass users share 1 render thread and zero WGC captures");
+    Expect(s.captures == 0 && s.perScenePixels == 0,
+           "DWM Acrylic popups open zero WGC captures and zero per-widget scenes");
+
+    LumeMaterialStatisticsData v1{};
+    v1.size = LumeMaterialStatisticsV1Size;
+    Expect(statsFn(&v1) && v1.users == 8, "V1 statistics ABI remains compatible");
+
+    runtimes.clear();
+    for (HWND w : owners) DestroyWindow(w);
+    Expect(waitReleased(), "detaching all shared glass users stops the single scheduler thread");
+
+    // 3. Regression: destroying an attached owner HWND without calling Detach()
+    //    must still retire the active instance, reset GPU state, and exit the scheduler thread.
+    const auto verifyOrphanDestroy = [&](uint32_t frosted, uint32_t profile, uint32_t pref) {
+        HWND orphanOwner = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, L"STATIC",
+                                           L"OrphanGlassV2Probe", WS_POPUP,
+                                           mon.left + 20, mon.top + 20, 60, 50,
+                                           nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+        Expect(orphanOwner != nullptr, "orphan glass owner created");
+        SetLayeredWindowAttributes(orphanOwner, 0, 1, LWA_ALPHA);
+        SetWindowPos(orphanOwner, lume::DesktopInsertAfter(orphanOwner), 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        auto orphanRt = std::make_unique<WidgetMaterialRuntime>();
+        LumeMaterialParameters op{};
+        op.size = sizeof(op);
+        op.owner = orphanOwner;
+        op.frosted = frosted;
+        op.opticalProfile = profile;
+        op.lightForeground = 1;
+        op.cornerRadius = 8.f;
+        op.backdropPreference = pref;
+        Expect(orphanRt->Attach(op), "orphan regression widget attaches");
+        bool orphanActive = false;
+        const ULONGLONG startDeadline = GetTickCount64() + 3000;
+        while (GetTickCount64() < startDeadline) {
+            MSG msg{};
+            while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            if (orphanRt->State() == WidgetMaterialState::Ready &&
+                statsFn(&s) && s.users == 1 && s.renderThreads == 1) {
+                orphanActive = true;
+                break;
+            }
+            Sleep(10);
+        }
+        Expect(orphanActive, "orphan regression widget reaches active state before owner destruction");
+        DestroyWindow(orphanOwner);
+        Expect(waitReleased(), "destroying owner without Detach retires active instance and releases GPU/thread");
+        orphanRt.reset();
+    };
+
+    verifyOrphanDestroy(2, 1, LumeMaterialBackdropPopupDwm);
+    if (!session0Fallback) {
+        verifyOrphanDestroy(0, 6, LumeMaterialBackdropSharedKawase);
+    }
+
+    WidgetMaterialRuntime::ClearWallpaper(1);
+    FreeLibrary(glassDll);
+}
 }  // namespace
 
 int RunMarkdownOpenccTests();
@@ -713,6 +984,7 @@ int main() {
     TestStuckIconExtract();
     TestNativePageUi();
     TestNativeNotesWindow();
+    TestSharedGlassPipeline();
     if (RunMarkdownOpenccTests() != 0) return 1;
     if (RunVisualizerEngineTests() != 0) return 1;
     if (RunVisualizerRendererTests() != 0) return 1;
