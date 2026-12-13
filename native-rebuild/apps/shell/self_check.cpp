@@ -110,14 +110,18 @@ SelfCheck Runtime(const fs::path& install) {
 }
 
 SelfCheck Wallpaper(const fs::path& install) {
-    if (lume::platform::windows::MpvProcessController::NativeVideoSupported()) {
-        std::error_code ec;
-        const bool hasFallback = fs::is_regular_file(install / L"wallpaper-runtime\\mpv.exe", ec);
+    std::error_code ec;
+    const bool hasShell = fs::is_regular_file(install / L"LumeShell.exe", ec);
+    const bool hasFallback = fs::is_regular_file(install / L"wallpaper-runtime\\mpv.exe", ec);
+    if (hasShell && lume::platform::windows::MpvProcessController::NativeVideoSupported()) {
         return SelfCheck{"wallpaper", CheckStatus::Ok, "动态壁纸播放器",
-            hasFallback ? "原生 Media Foundation 硬解就绪（已带 mpv 可选兜底）" : "原生 Media Foundation 硬解就绪", {}};
+            hasFallback ? "原生 Media Foundation 视频引擎就绪（已带 mpv 可选兜底）" : "原生 Media Foundation 视频引擎就绪", {}};
     }
     SelfCheck check{"wallpaper", CheckStatus::Ok, "动态壁纸播放器", "mpv 与解密插件齐全", {}};
     std::vector<std::string> missing;
+    if (!hasShell && lume::platform::windows::MpvProcessController::NativeVideoSupported()) {
+        missing.push_back("LumeShell.exe");
+    }
     for (const auto* name : {L"wallpaper-runtime\\mpv.exe", L"wallpaper-runtime\\lume-mpv-stream.dll", L"wallpaper-runtime\\d3dcompiler_43.dll"}) {
         std::error_code error;
         if (!fs::is_regular_file(install / name, error)) missing.push_back(Utf8(name));
@@ -131,12 +135,14 @@ SelfCheck Wallpaper(const fs::path& install) {
     return check;
 }
 
-// Helper programs security software tends to quarantine: without
-// LumeIconHost.exe the organizer shows no icons (items still open in process).
+// Music and icon extraction run inside LumeShell.exe since M1 Issue #4.
 SelfCheck Helpers(const fs::path& install) {
-    SelfCheck check{"helpers", CheckStatus::Ok, "辅助程序", "图标与音乐辅助程序齐全", {}};
-    (void)install;
-    return check;
+    std::error_code ec;
+    if (!fs::is_regular_file(install / L"LumeShell.exe", ec)) {
+        return SelfCheck{"helpers", CheckStatus::Problem, "辅助程序", "缺少 LumeShell.exe",
+            "安全软件可能拦截或删除了主程序：把 Lume 安装目录加入信任区后重新安装 Lume。"};
+    }
+    return SelfCheck{"helpers", CheckStatus::Ok, "辅助程序", "图标与音乐辅助已内置于 LumeShell.exe", {}};
 }
 
 // Whether the GPU decodes the codecs official wallpapers use. Without it mpv
