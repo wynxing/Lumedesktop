@@ -1,6 +1,7 @@
 #include "apps/shell/spectrum_session.h"
 #include "apps/shell/widget_session_common.h"
 #include "apps/shell/picker_graphics.h"
+#include "core/widget/widget_descriptor.h"
 #include "platform/windows/local_settings_file_store.h"
 #include "platform/windows/spectrum/spectrum_capture.h"
 #include "platform/windows/spectrum/spectrum_view.h"
@@ -22,7 +23,7 @@ struct SpectrumSession::Impl{
     Impl(HINSTANCE instance,std::string path,Notify notify,std::function<void()> settings,settings::IFileStore* files):
         path(std::move(path)),notify(std::move(notify)),openSettings(std::move(settings)),
         store(files?*files:localFiles),loaded(store.Load(this->path)),prefs(loaded.value),
-        window(instance,L"Lume 音频频谱",WindowLimits,Ports()),capture([this]{
+        window(instance,std::wstring(widget::DescriptorFor(widget::WidgetKind::Spectrum).windowTitle),WindowLimits,Ports()),capture([this]{
             const auto hwnd=target.load();
             if(hwnd&&!pending.exchange(true)&&!PostMessageW(hwnd,NativeWidgetWindow::UpdateMessage,0,0))pending=false;
         }){}
@@ -81,12 +82,9 @@ struct SpectrumSession::Impl{
     // The settings page's 组件颜色: the one colour 样式二 is drawn in.
     std::wstring EditColor(HWND owner){
         if(stopped||applying||!owner||!IsWindow(owner))return State();
-        PickerGraphics graphics;
-        const auto& b=prefs.blocks;
-        LumeWidgetColor color{static_cast<BYTE>((b.color>>16)&255),static_cast<BYTE>((b.color>>8)&255),
-                              static_cast<BYTE>(b.color&255),static_cast<BYTE>(b.alpha)};
-        if(!graphics.Ready()||!LumeWidgetColorPicker::Show(owner,color,RGB(255,255,255))||stopped)return State();
-        auto next=prefs;next.blocks.color=(color.red<<16)|(color.green<<8)|color.blue;next.blocks.alpha=color.alpha;
+        int rgb=prefs.blocks.color,alpha=prefs.blocks.alpha;
+        if(!PickWidgetColor(owner,rgb,alpha,RGB(255,255,255))||stopped)return State();
+        auto next=prefs;next.blocks.color=rgb;next.blocks.alpha=alpha;
         const bool saved=Apply(next);return State(true,saved);
     }
     bool Running()const{return window.Handle()!=nullptr&&capture.Running();}

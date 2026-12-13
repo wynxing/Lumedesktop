@@ -275,4 +275,6 @@ taskbar::TransparencyStatus WindowsTaskbarPort::Transparency() const { return im
 bool WindowsTaskbarPort::CoreReloadResolved() const { return impl_->core->ReloadResolved(); }
 Error WindowsTaskbarPort::StopCore(bool recover) { return impl_->StopCore(recover); }
 std::uintptr_t WindowsTaskbarPort::ExitSignal() const { return impl_->core->ExitSignal(); }
+std::uintptr_t WindowsTaskbarPort::StatusSignal() const { return impl_->core->StatusSignal(); }
+void WindowsTaskbarPort::AcknowledgeStatusSignal() { impl_->core->AcknowledgeStatusSignal(); }
 }  // namespace lume::platform::windows
