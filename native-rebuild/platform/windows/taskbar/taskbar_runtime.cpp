@@ -212,9 +212,10 @@ struct TaskbarRuntime::Impl {
                 if (state.running && state.preferences.enabled && state.preferences.autoHideTaskbar &&
                     state.preferences.hideBehavior == taskbar::HideBehavior::FullyHidden)
                     due = GetTickCount64() + ClassicMaintainMs;
-                // Periodic readback also covers an external change without a
-                // shell event, without retrying terminal transparency failures.
-                if (state.running || state.hideApplied) {
+                // Periodic readback only needed when neither classic timer nor a
+                // directory change status signal is active (e.g. mock test ports).
+                const bool hasStatusSignal = state.running && port->StatusSignal() != 0;
+                if (((state.running && !hasStatusSignal) || state.hideApplied)) {
                     const auto checkAt = GetTickCount64() + 1000;
                     if (!due || due > checkAt) due = checkAt;
                 }
@@ -225,14 +226,25 @@ struct TaskbarRuntime::Impl {
                 if (!due || due > checkAt) due = checkAt;
             }
             while (!repeat) {
-                HANDLE handles[2]{requestEvent, nullptr}; DWORD count = 1;
+                HANDLE handles[3]{requestEvent, nullptr, nullptr}; DWORD count = 1;
                 const auto signal = port->ExitSignal();
+                DWORD statusSlot = MAXDWORD;
                 if (state.running && signal) handles[count++] = reinterpret_cast<HANDLE>(signal);
+                const auto statusSignal = port->StatusSignal();
+                if (state.running && statusSignal) {
+                    statusSlot = count;
+                    handles[count++] = reinterpret_cast<HANDLE>(statusSignal);
+                }
                 const auto now = GetTickCount64();
                 const DWORD wait = due ? static_cast<DWORD>(due > now ? due - now : 0) : INFINITE;
                 const auto result = MsgWaitForMultipleObjectsEx(count, handles, wait, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
                 if (result == WAIT_OBJECT_0 || result == WAIT_TIMEOUT) { repeat = true; continue; }
-                if (count == 2 && result == WAIT_OBJECT_0 + 1) { repeat = true; settle = false; continue; }
+                if (statusSlot != MAXDWORD && result == WAIT_OBJECT_0 + statusSlot) {
+                    port->AcknowledgeStatusSignal();
+                    Publish(false, watchError);
+                    continue;
+                }
+                if (count >= 2 && signal && result == WAIT_OBJECT_0 + 1) { repeat = true; settle = false; continue; }
                 if (result == WAIT_OBJECT_0 + count) {
                     MSG message{};
                     while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
