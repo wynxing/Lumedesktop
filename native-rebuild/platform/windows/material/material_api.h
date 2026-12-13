@@ -71,7 +71,15 @@ struct LumeMaterialParameters {
     // V9: which set of LumeStudioSettings a liquid glass uses (see
     // LumeMaterialSetStudioSettingsFn). The caller chooses the numbers.
     uint32_t studioScope;
+    // V10: optional backdrop routing hint (0=auto shared Kawase/scene,
+    // 1=prefer shared 1/4-res Dual Kawase desktop backdrop,
+    // 2=popup native DWM Acrylic/BackdropBrush without WGC capture).
+    uint32_t backdropPreference;
 };
+inline constexpr uint32_t LumeMaterialBackdropAuto=0;
+inline constexpr uint32_t LumeMaterialBackdropSharedKawase=1;
+inline constexpr uint32_t LumeMaterialBackdropPopupDwm=2;
+inline constexpr uint32_t LumeMaterialParametersV9Size=offsetof(LumeMaterialParameters,backdropPreference);
 inline constexpr uint32_t LumeMaterialParametersV8Size=offsetof(LumeMaterialParameters,studioScope);
 inline constexpr uint32_t LumeMaterialParametersV7Size=offsetof(LumeMaterialParameters,islandShape);
 inline constexpr uint32_t LumeMaterialParametersV1Size=offsetof(LumeMaterialParameters,cornerRadius);
@@ -85,13 +93,23 @@ struct LumeMaterialStatus {
     int32_t lastError;
     uint32_t sources,readySources,scenePixels,surfacePixels;
 };
-struct LumeMaterialStatisticsData { uint32_t size,users,devices,captures; };
+struct LumeMaterialStatisticsData {
+    uint32_t size,users,devices,captures;
+    uint32_t renderThreads,sharedBackdropPixels,perScenePixels,dwmAcrylicUsers;
+};
+inline constexpr uint32_t LumeMaterialStatisticsV1Size=offsetof(LumeMaterialStatisticsData,renderThreads);
 using LumeMaterialHandle=uint64_t;
 using LumeMaterialAttachFn=LumeMaterialHandle (__cdecl*)(const LumeMaterialParameters*);
 using LumeMaterialUpdateFn=int (__cdecl*)(LumeMaterialHandle,const LumeMaterialParameters*);
 using LumeMaterialDetachFn=void (__cdecl*)(LumeMaterialHandle);
 using LumeMaterialInspectFn=int (__cdecl*)(LumeMaterialHandle,LumeMaterialStatus*);
 using LumeMaterialStatisticsFn=int (__cdecl*)(LumeMaterialStatisticsData*);
+// Optional direct wallpaper pixel feed (32bpp top-down PBGRA/BGRA) so desktop
+// widgets can sample the 1/4-res Dual Kawase blur without WGC when available.
+// Pass pixels=nullptr to clear a display's wallpaper feed. Any thread.
+using LumeMaterialSetWallpaperFn=int (__cdecl*)(uint64_t displayId,const RECT* bounds,
+    const uint32_t* pixels,uint32_t width,uint32_t height,uint32_t canvasWidth,
+    uint32_t canvasHeight,uint32_t generation);
 // The controls of liquid glass, in the units of the liquid-glass-studio panel.
 // One set per scope: the surfaces attached with that studioScope use it and
 // redraw when it changes. A scope that was never set uses the defaults.

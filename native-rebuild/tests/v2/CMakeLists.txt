@@ -4,6 +4,7 @@ add_executable(lume-v2-tests
   visualizer_engine_test.cpp
   visualizer_renderer_test.cpp
 )
+set_target_properties(lume-v2-tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 target_compile_definitions(lume-v2-tests PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00 WINVER=0x0A00)
 target_link_libraries(lume-v2-tests PRIVATE
   lume-core
@@ -15,9 +16,11 @@ target_link_libraries(lume-v2-tests PRIVATE
   lume-notes-session
   lume-account-session
   lume-application-settings-session
+  lume-widget-material
   d3d11
   dwrite
 )
+add_dependencies(lume-v2-tests lume-material-dll)
 if(MSVC)
   # Wide Chinese literals in v2_core_tests.cpp and markdown_opencc_test.cpp are
   # UTF-8. Without this, the system code page swallows the closing quote and

@@ -6,6 +6,7 @@
 #include <mutex>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace lume::platform::windows {
 namespace {
@@ -16,12 +17,30 @@ template<class T> T Resolve(HMODULE module,const char* name) {
 // Kept here as well as in the DLL: the DLL is loaded by the first Attach.
 std::mutex g_studioMutex;
 std::map<uint32_t,LumeStudioSettings> g_studioSettings;
+struct CachedWallpaper {
+    RECT bounds{};
+    uint32_t width=0,height=0,canvasWidth=0,canvasHeight=0,generation=0;
+    std::vector<uint32_t> pixels;
+};
+std::mutex g_wallpaperMutex;
+std::map<uint64_t,CachedWallpaper> g_wallpapers;
 void PushStudioSettings(HMODULE module) {
     const auto set=Resolve<LumeMaterialSetStudioSettingsFn>(module,"LumeMaterialSetStudioSettings");
     if(!set)return;
     std::map<uint32_t,LumeStudioSettings> settings;
     {std::lock_guard<std::mutex> lock(g_studioMutex);settings=g_studioSettings;}
     for(const auto& entry:settings)set(entry.first,&entry.second);
+}
+void PushWallpapers(HMODULE module) {
+    const auto set=Resolve<LumeMaterialSetWallpaperFn>(module,"LumeMaterialSetWallpaper");
+    if(!set)return;
+    std::map<uint64_t,CachedWallpaper> wallpapers;
+    {std::lock_guard<std::mutex> lock(g_wallpaperMutex);wallpapers=g_wallpapers;}
+    for(const auto& entry:wallpapers) {
+        const auto& w=entry.second;
+        if(!w.pixels.empty())
+            set(entry.first,&w.bounds,w.pixels.data(),w.width,w.height,w.canvasWidth,w.canvasHeight,w.generation);
+    }
 }
 }
 void WidgetMaterialRuntime::SetStudioSettings(uint32_t scope,const LumeStudioSettings* settings) {
@@ -30,6 +49,28 @@ void WidgetMaterialRuntime::SetStudioSettings(uint32_t scope,const LumeStudioSet
     HMODULE module=nullptr;
     if(!GetModuleHandleExW(0,L"LumeGlass.dll",&module))return; // Not loaded yet: Attach hands them over.
     if(const auto set=Resolve<LumeMaterialSetStudioSettingsFn>(module,"LumeMaterialSetStudioSettings"))set(scope,settings);
+    FreeLibrary(module);
+}
+void WidgetMaterialRuntime::SetWallpaper(uint64_t displayId,const RECT& bounds,const uint32_t* pixels,
+    uint32_t width,uint32_t height,uint32_t canvasWidth,uint32_t canvasHeight,uint32_t generation) {
+    if(!pixels||!width||!height||!canvasWidth||!canvasHeight) { ClearWallpaper(displayId); return; }
+    const size_t count=static_cast<size_t>(width)*height;
+    {std::lock_guard<std::mutex> lock(g_wallpaperMutex);
+     auto& w=g_wallpapers[displayId];
+     w.bounds=bounds;w.width=width;w.height=height;w.canvasWidth=canvasWidth;w.canvasHeight=canvasHeight;
+     w.generation=generation;w.pixels.assign(pixels,pixels+count);}
+    HMODULE module=nullptr;
+    if(!GetModuleHandleExW(0,L"LumeGlass.dll",&module))return;
+    if(const auto set=Resolve<LumeMaterialSetWallpaperFn>(module,"LumeMaterialSetWallpaper"))
+        set(displayId,&bounds,pixels,width,height,canvasWidth,canvasHeight,generation);
+    FreeLibrary(module);
+}
+void WidgetMaterialRuntime::ClearWallpaper(uint64_t displayId) {
+    {std::lock_guard<std::mutex> lock(g_wallpaperMutex);g_wallpapers.erase(displayId);}
+    HMODULE module=nullptr;
+    if(!GetModuleHandleExW(0,L"LumeGlass.dll",&module))return;
+    if(const auto set=Resolve<LumeMaterialSetWallpaperFn>(module,"LumeMaterialSetWallpaper"))
+        set(displayId,nullptr,nullptr,0,0,0,0,0);
     FreeLibrary(module);
 }
 bool WidgetMaterialRuntime::Attach(const LumeMaterialParameters& p) {
@@ -49,6 +90,7 @@ bool WidgetMaterialRuntime::Attach(const LumeMaterialParameters& p) {
     inspect_=Resolve<LumeMaterialInspectFn>(module_,"LumeMaterialInspect");
     if(!attach||!update_||!detach_||!inspect_){Detach();attempted_=true;loadError_=ERROR_PROC_NOT_FOUND;Status();return false;}
     PushStudioSettings(module_);
+    PushWallpapers(module_);
     handle_=attach(&p);parameters_=p;
     if(!handle_){Detach();attempted_=true;loadError_=ERROR_NOT_SUPPORTED;Status();return false;}
     Status();
