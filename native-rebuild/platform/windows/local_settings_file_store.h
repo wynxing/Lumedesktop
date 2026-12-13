@@ -53,7 +53,6 @@ std::string PendingDataDirectory();
 // the previous folder stays in use and error explains why.
 bool ApplyPendingDataMove(std::string& error);
 std::string GetApplicationSettingsPath();
-std::string GetDiagnosticsPath();
 std::string GetAccountRootPath();
 
 }  // namespace lume::platform::windows
