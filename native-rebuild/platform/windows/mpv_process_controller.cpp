@@ -4,6 +4,7 @@
 
 #include "platform/windows/wallpaper/static_image.h"
 #include "platform/windows/wallpaper/wallpaper_pipe.h"
+#include "platform/windows/material/widget_material_runtime.h"
 #include "vendor/nlohmann/json.hpp"
 #include <psapi.h>
 
@@ -309,6 +310,8 @@ struct Player {
     Handle pipe;
     DWORD processId = 0;
     HWND host = nullptr;
+    std::uint64_t displayId = 0;
+    RECT displayBounds{};
     std::wstring pipeName;
     std::string replies;
     std::string media;
@@ -463,11 +466,21 @@ struct MpvProcessController::Impl {
         return result;
     }
 
+    std::atomic<std::uint32_t> wallpaperGeneration{0};
+
     void ShowNative(Player& player) {
         SetWindowLongPtrW(player.host, GWLP_USERDATA,
                           reinterpret_cast<LONG_PTR>(player.image.get()));
         InvalidateRect(player.host, nullptr, FALSE);
         UpdateWindow(player.host);
+        if (!verificationParent && player.image && player.displayId) {
+            WidgetMaterialRuntime::SetWallpaper(
+                player.displayId, player.displayBounds, player.image->pixels.data(),
+                player.image->width, player.image->height,
+                static_cast<std::uint32_t>(player.image->canvasWidth),
+                static_cast<std::uint32_t>(player.image->canvasHeight),
+                ++wallpaperGeneration);
+        }
     }
 
     // Re-fits a native bitmap after a fit or size change. The old bitmap stays
@@ -501,6 +514,8 @@ struct MpvProcessController::Impl {
         const auto found = players.find(id);
         Player* existing = found == players.end() ? nullptr : found->second.get();
         if (existing && existing->Native() && OwnedWindow(existing->host)) {
+            existing->displayId = id;
+            existing->displayBounds = display.bounds;
             if (!Attach(*existing, display)) return false;
             auto previous = std::move(existing->image);
             existing->image = std::move(image);
@@ -526,6 +541,8 @@ struct MpvProcessController::Impl {
         player->image = std::move(image);
         player->source = std::move(source);
         player->media = media;
+        player->displayId = id;
+        player->displayBounds = display.bounds;
         player->loaded = true;
         // Paint content before the host becomes visible inside the desktop.
         SetWindowLongPtrW(player->host, GWLP_USERDATA,
@@ -970,6 +987,9 @@ struct MpvProcessController::Impl {
     }
 
     void StopPlayer(Player& player, bool force = false) {
+        if (!verificationParent && player.displayId) {
+            WidgetMaterialRuntime::ClearWallpaper(player.displayId);
+        }
         if (player.Native()) {
             // Keep media and playback options so Recover/Start can reuse them.
             if (OwnedWindow(player.host)) DestroyWindow(player.host);
@@ -1012,6 +1032,11 @@ struct MpvProcessController::Impl {
         // Size and parent the video surface before launching, but keep the
         // desktop showing its existing image until Load confirms a first frame.
         if (!player.host || !Attach(player, display, false)) return false;
+        if (!verificationParent && display.id) {
+            player.displayId = display.id;
+            player.displayBounds = display.bounds;
+            WidgetMaterialRuntime::ClearWallpaper(display.id);
+        }
         player.videoMedia = IsVideoMedia(media);
         player.job.Reset(CreateJobObjectW(nullptr, nullptr));
         if (!player.job) return Fail("MPV_JOB_CREATE_FAILED");
@@ -1413,7 +1438,7 @@ bool MpvProcessController::EnsurePlayback(std::uint64_t id, bool paused) {
     if (now - player->progressAt < kPlaybackStallMs) return true;
     // A short loop can land on the same timestamp on successive two-second
     // polls. Re-sample out of phase before treating that alias as a freeze.
-    BriefWait(player->host, player->process.Get(), 137);
+    BriefWait(player->host, player.process.Get(), 137);
     Json confirmed;
     if (!impl_->Request(*player, Json::array({"get_property", "time-pos"}), &confirmed)) return false;
     if (confirmed.is_number() && std::isfinite(confirmed.get<double>()) &&
