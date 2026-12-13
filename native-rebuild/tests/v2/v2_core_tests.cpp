@@ -19,6 +19,8 @@
 
 #include "platform/windows/music_host_client.h"
 #include "platform/windows/organizer/organizer_icon_client.h"
+#include "platform/windows/material/material_api.h"
+#include "platform/windows/material/widget_material_runtime.h"
 
 #include <objbase.h>
 
@@ -697,6 +699,97 @@ void TestNativeNotesWindow() {
     Expect(GetModuleHandleW(L"WebView2Loader.dll") == nullptr,
            "Native NotesPageWindow never loads WebView2Loader.dll");
 }
+
+void TestSharedGlassPipeline() {
+    using namespace lume::platform::windows;
+    HMODULE glassDll = LoadLibraryW(L"LumeGlass.dll");
+    Expect(glassDll != nullptr, "LumeGlass.dll loads beside lume-v2-tests");
+    auto resolveFn = [glassDll](const char* name, auto& fn) {
+        const FARPROC proc = GetProcAddress(glassDll, name);
+        static_assert(sizeof(fn) == sizeof(proc));
+        std::memcpy(&fn, &proc, sizeof(fn));
+    };
+    LumeMaterialStatisticsFn statsFn = nullptr;
+    LumeMaterialSetWallpaperFn setWallpaperFn = nullptr;
+    resolveFn("LumeMaterialStatistics", statsFn);
+    resolveFn("LumeMaterialSetWallpaper", setWallpaperFn);
+    Expect(statsFn != nullptr && setWallpaperFn != nullptr,
+           "LumeGlass.dll exports statistics and direct wallpaper feed");
+
+    // Push and clear a tiny static wallpaper feed cleanly.
+    const RECT monitor{0, 0, 64, 64};
+    std::vector<uint32_t> wallpaperPixels(64u * 64u, 0xff224488u);
+    WidgetMaterialRuntime::SetWallpaper(1, monitor, wallpaperPixels.data(), 64, 64, 64, 64, 1);
+
+    // Attach 8 concurrent DWM Acrylic popup surfaces and verify single-thread
+    // scheduler consolidation (renderThreads == 1, captures == 0, perScenePixels == 0).
+    std::vector<HWND> owners;
+    std::vector<std::unique_ptr<WidgetMaterialRuntime>> runtimes;
+    for (int i = 0; i < 8; ++i) {
+        HWND w = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, L"STATIC",
+                                 L"SharedGlassV2Probe", WS_POPUP, 40 + i * 20, 40, 120, 80,
+                                 nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+        Expect(w != nullptr, "glass probe window created");
+        owners.push_back(w);
+        auto rt = std::make_unique<WidgetMaterialRuntime>();
+        LumeMaterialParameters p{};
+        p.size = sizeof(p);
+        p.owner = w;
+        p.frosted = 2;
+        p.opticalProfile = 1;
+        p.lightForeground = 1;
+        p.cornerRadius = 8.f;
+        p.backdropPreference = LumeMaterialBackdropPopupDwm;
+        Expect(rt->Attach(p), "DWM popup material attaches on shared scheduler");
+        runtimes.push_back(std::move(rt));
+    }
+
+    LumeMaterialStatisticsData s{};
+    s.size = sizeof(s);
+    bool ready = false;
+    const ULONGLONG deadline = GetTickCount64() + 3000;
+    while (GetTickCount64() < deadline) {
+        MSG msg{};
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        if (statsFn(&s) && s.users == 8 && s.renderThreads == 1 && s.dwmAcrylicUsers == 8) {
+            ready = true;
+            break;
+        }
+        Sleep(10);
+    }
+    Expect(ready, "8 concurrent glass users share 1 render thread and zero WGC captures");
+    Expect(s.captures == 0 && s.perScenePixels == 0,
+           "DWM Acrylic popups open zero WGC captures and zero per-widget scenes");
+
+    LumeMaterialStatisticsData v1{};
+    v1.size = LumeMaterialStatisticsV1Size;
+    Expect(statsFn(&v1) && v1.users == 8, "V1 statistics ABI remains compatible");
+
+    runtimes.clear();
+    for (HWND w : owners) DestroyWindow(w);
+    WidgetMaterialRuntime::ClearWallpaper(1);
+
+    const ULONGLONG releaseDeadline = GetTickCount64() + 3000;
+    bool released = false;
+    while (GetTickCount64() < releaseDeadline) {
+        MSG msg{};
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        s.size = sizeof(s);
+        if (statsFn(&s) && s.users == 0 && s.renderThreads == 0 && s.devices == 0 && s.captures == 0) {
+            released = true;
+            break;
+        }
+        Sleep(10);
+    }
+    Expect(released, "detaching all shared glass users stops the single scheduler thread");
+    FreeLibrary(glassDll);
+}
 }  // namespace
 
 int RunMarkdownOpenccTests();
@@ -713,6 +806,7 @@ int main() {
     TestStuckIconExtract();
     TestNativePageUi();
     TestNativeNotesWindow();
+    TestSharedGlassPipeline();
     if (RunMarkdownOpenccTests() != 0) return 1;
     if (RunVisualizerEngineTests() != 0) return 1;
     if (RunVisualizerRendererTests() != 0) return 1;
