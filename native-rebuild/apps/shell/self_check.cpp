@@ -377,10 +377,8 @@ nlohmann::json SelfChecksJson(const std::vector<SelfCheck>& checks) {
 
 std::string SelfCheckSignature(const std::vector<SelfCheck>& checks) {
     std::string text;
-    for (const auto& check : checks) {
-        if (!text.empty()) text += '|';
-        text += check.id + ":" + CheckStatusName(check.status) + ":" + check.detail;
-    }
+    for (const auto& check : checks)
+        if (check.status == CheckStatus::Problem) text += check.id + ":" + check.detail + "\n";
     return text;
 }
-}
+}  // namespace lume::shell
