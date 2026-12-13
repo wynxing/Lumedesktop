@@ -41,13 +41,14 @@ struct DesktopApplicationOptions {
     std::string dynamicIslandPreferencesPath;
     // Every component's liquid glass settings; empty keeps them in memory only.
     std::string glassSettingsPath;
+    // Unified compact bundle file (widgets.json) storing all 13 widget configs.
+    std::string widgetBundlePath;
     std::string organizerPreferencesPath;
     RadialSessionOptions radial;
     DockSessionOptions dock;
     std::string desktopIconsPreferencesPath;
     platform::windows::TaskbarPaths taskbarPaths;
     std::string minimizePreferencesPath;
-    std::string diagnosticsPath;
     WallpaperSessionOptions wallpaperOptions;
     ApplicationSettingsOptions applicationSettings;
     UpdateNotificationOptions updateNotification;

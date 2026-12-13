@@ -15,7 +15,7 @@ class CalendarSession final {
 public:
     using Notify = std::function<void(const std::wstring&,bool)>;
     CalendarSession(HINSTANCE instance,std::string path,Notify notify,std::function<void()> openSettings,
-                    std::shared_ptr<TodoSession> todos={});
+                    std::shared_ptr<TodoSession> todos={},settings::IFileStore* files=nullptr);
     ~CalendarSession();
     CalendarSession(const CalendarSession&) = delete;
     CalendarSession& operator=(const CalendarSession&) = delete;
@@ -48,7 +48,8 @@ private:
     Notify notify_;
     std::function<void()> openSettings_;
     MaterialSelectionHandler materialSelection_;
-    platform::windows::LocalSettingsFileStore files_;
+    platform::windows::LocalSettingsFileStore localFiles_;
+    settings::IFileStore& files_;
     calendar::CalendarPreferencesStore store_{files_};
     calendar::PreferencesLoadResult loaded_;
     std::shared_ptr<TodoSession> todos_;

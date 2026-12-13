@@ -1,25 +1,13 @@
 #include "apps/shell/calendar_session.h"
-#include "platform/windows/widget_ui/LumeWidgetColorPicker.h"
-#include <objidl.h>
-#include <gdiplus.h>
+#include "apps/shell/picker_graphics.h"
 #include <utility>
 #include <algorithm>
 
 namespace lume::shell {
-namespace {
-class EditorGraphics final {
-public:
-    EditorGraphics() { Gdiplus::GdiplusStartupInput input;ok_=Gdiplus::GdiplusStartup(&token_,&input,nullptr)==Gdiplus::Ok; }
-    ~EditorGraphics() { if(ok_) Gdiplus::GdiplusShutdown(token_); }
-    bool Ready() const { return ok_; }
-private:
-    ULONG_PTR token_=0;
-    bool ok_=false;
-};
-}
 CalendarSession::CalendarSession(HINSTANCE instance,std::string path,Notify notify,std::function<void()> openSettings,
-                                 std::shared_ptr<TodoSession> todos)
+                                 std::shared_ptr<TodoSession> todos,settings::IFileStore* files)
     : path_(std::move(path)),notify_(std::move(notify)),openSettings_(std::move(openSettings)),
+      files_(files?*files:localFiles_),
       loaded_(store_.Load(path_)),todos_(todos?std::move(todos):std::make_shared<TodoSession>(path_)),runtime_(instance,[this](calendar::Action action){HandleNative(action);},
           [this]{if(!stopped_ && openSettings_) openSettings_();}),
       controller_(loaded_.value,runtime_,[this](const calendar::Preferences& value){
@@ -87,7 +75,7 @@ void CalendarSession::HandleNative(calendar::Action action) {
 }
 std::wstring CalendarSession::EditColor(ui::PageCommand command,HWND owner) {
     if(!owner || !IsWindow(owner)) return State(ui::CalendarPageResult::Cancelled);
-    EditorGraphics graphics;
+    PickerGraphics graphics;
     if(!graphics.Ready()) return State(ui::CalendarPageResult::Cancelled);
     const auto& preferences=controller_.Snapshot();
     const auto original=command==ui::PageCommand::CalendarTextColor?preferences.TextColor():
