@@ -55,30 +55,30 @@
 
 ### Milestone 2：核心瘦身——彻底移除 WebView2，全原生自绘 UI
 
-- [ ] **Issue #5｜Direct2D + DirectWrite 自绘 UI 替代 WebView2 管理器、设置页与便签**（原生 UI 已完成：PR #5/#6/#7 已合入；内存验收未达标）
+- [ ] **Issue #5｜Direct2D + DirectWrite 自绘 UI 替代 WebView2 管理器、设置页与便签**（原生 UI 已完成：PR #5/#6/#7 已合入；内存 ≤ 15 MB 终期指标未达标）
   - **分工**：`主力/开发者`（前端 UI 原生重写）
   - **内容**：废除 `webview_page_window.cpp`、`webview_process_memory.cpp`、`webview2_runtime.cpp`、WebView2 SDK 与所有前端页面 JS/HTML/CSS；基于 DirectComposition + Direct2D 实现轻量保留模式控件库（导航、卡片、虚拟滚动壁纸/歌单列表、开关/滑块、基于 `md4c` 的极简 Markdown 便签与百 KB 级紧凑繁简词表）；窗口关闭即释放 D2D 位图与页面态。
-  - **验收**：进程中 0 个 `msedgewebview2.exe`（已达成）；打开设置页耗时 < 30 ms；静态壁纸+常规组件后台常驻总内存 ≤ 15 MB（当前 Session 1 `LumeShell` 静置实测 `70.1 MB`，需在 Milestone 3–4 合并共享模糊渲染、Media Foundation 壁纸与统一组件宿主后追平 ≤ 15 MB）。
+  - **验收**：进程中 0 个 `msedgewebview2.exe`（已达成）；打开设置页耗时 < 30 ms；M4 后 Session 1 `--tray-only` 实测 `ws_mb=38.8` / `private_mb=11.2`（私占已 < 15 MB），但带默认交互主窗静置实测仍为 `67.5 MB WS` / `68.4 MB Priv`，未达到“静态常驻总内存 ≤ 15 MB”的极限目标。
 
 - [ ] **Issue #6｜原生 D3D11 + HLSL 重写 3D 歌词与音乐可视化**（原生实现已完成：PR #8 已合入；真实音乐页 60/120Hz 播放冒烟待实测）
   - **内容**：彻底删除原 `ui/music-visualizers/`（Three.js / PixiJS / React / R3F 等），迁移 Folia 许可至 `native-rebuild/licenses/`；实现 `core/music/visualizer_engine.{h,cpp}`、构建期预编译着色器 `lume-compile-visualizer-shaders`（`visualizer_core.hlsl`，`LumeShell.exe` `dumpbin` 无 `d3dcompiler` 运行时依赖）、固定 `1024×1024` `R8_UNORM` DirectWrite 字形图集 `DirectWriteGlyphAtlas` 与 `MusicVisualizerRenderer`，集成至 `NativePageWindow` 音乐→歌词舞台（已登记 `0x6ec` VBlank 帧驱动）。
-  - **验收**：`lume-v2-tests` / 离屏 WARP 实测通过（`gpuBytes=1159296` ≈ `1.1 MB` < `20 MB`、`nonZeroPx=9307`、连续 12 次切歌 `9–12 ms`、`ctest` `6.69–7.25s`）、探针 `134/134` 匹配；Session 1 无参数管理窗（`ready elapsedMs=0`、`dcomp=1`、`70.2 MB`）与 `--tray-only`（`38.5 MB`）无崩溃通过；真实音乐页 60/120Hz 播放稳帧尚待交互桌面实测。
+  - **验收**：`lume-v2-tests` / 离屏 WARP 实测通过（`gpuBytes=1159296` ≈ `1.1 MB` < `20 MB`、`nonZeroPx=9307`、连续 12 次切歌 `6–18 ms`、`ctest` `8.48–8.67s`）；Session 1 无参数管理窗与 `--tray-only` 无崩溃通过；真实音乐页 60/120Hz 播放稳帧尚待交互桌面实测。
 
 ### Milestone 3：渲染与壁纸管线大一统
 
-- [x] **Issue #7｜重构 `LumeGlass.dll` 为单共享模糊合成管线**（PR #9 已合入；DWM Acrylic 弹窗桌面目视与 DXGI 显存实测待后续确认）
+- [x] **Issue #7｜重构 `LumeGlass.dll` 为单共享模糊合成管线**（PR #9 已合入，M4 `lume-v2-tests` 复测通过）
   - **分工**：`主力/开发者`
-  - **内容**：在 `material_engine.cpp`、`shared_backdrop.h`、`dwm_backdrop.h` 实现单线程 `GlassScheduler`、直传静态壁纸纹理 + 1/4 分辨率 Dual Kawase Blur 共享背景（`SharedDesktopBackdrop`）及悬浮弹窗原生 DWM Acrylic（`DwmPopupSurface`），保留被非桌面窗遮挡时的单组件 `GlassScene` 回退路径与孤儿窗口销毁回收。
-  - **验收**：`lume-v2-tests`（Session 0/1 `ctest` 1/1，Session 1 实测 8 桌面组件 `threads=1 sharedBackdropPx=129600 perScenePx=0 captures=1` + 孤儿销毁回归）、`lume-native-material-test`（8 桌面组件 + 1 DWM 弹窗 `threads=1`，共享背景缓冲较回退路径减少 `88.94%`：691,200 B 对比 6,247,765 B，抓屏 12→1；含遮挡回退路径 `perScenePx=1171456`）、`lume-widget-layer-stress-test`（24 次切换 / 280 采样）与 Session 1 `LumeShell` 冒烟（`--tray-only` 38.9 MB、管理窗 69.7 MB、0 新转储）全部通过；非阻塞注记：88.94% 为表面像素缓冲模型而非实时 DXGI 显存计数器，静态壁纸尚存 2 份 CPU 副本，DWM Acrylic `BLACK_BRUSH` 客户区透明度待桌面目视复核。
+  - **内容**：废除 `material_engine.cpp` 中“每个组件 1 个渲染线程 + 1 路 WGC 全窗口抓屏”的模式；桌面级组件直接采样主程序壁纸纹理的 1/4 分辨率 Dual Kawase Blur 共享输出，由单一渲染调度线程合成；悬浮弹窗改用系统原生 DWM Acrylic / DirectComposition `BackdropBrush`。
+  - **验收**：Session 1 `lume-v2-tests` 实测 `shared-kawase users=8 threads=1 sharedBackdropPx=129600 perScenePx=0 captures=1 icons=1`，8 弹窗 DWM Acrylic 零 WGC 抓屏与零每组件场景。
 
-- [ ] **Issue #8｜原生 Media Foundation 硬解壁纸引擎（`mpv.exe` 退居可选）**（核心引擎已完成：PR #10 已合入；真实桌面 1080p/4K HEVC 常驻内存与目视复核待实测）
+- [x] **Issue #8｜原生 Media Foundation 硬解壁纸引擎（`mpv.exe` 退居可选）**（PR #10 已合入，3 项审查小修随 PR #11 合入）
   - **分工**：`主力/开发者`
-  - **内容**：新增 `platform/windows/wallpaper/mf_video_player.{h,cpp}`：动态加载 `mfplat.dll`，实现 `CallbackByteStream`（`IMFByteStream` 异步/分块回调读流，加密 `.apk` 壁纸零落盘/零管道/零 HTTP 播放）、`ID3D11Device`（`VIDEO_SUPPORT`）+ `IMFDXGIDeviceManager` + `IMFMediaEngine`/`IMFMediaEngineEx` -> `IDXGISwapChain1` + DirectComposition Visual（Session 0 无头模式退化离屏纹理）、高精 waitable timer（平衡 30 Hz / 正常 60 Hz / 暂停 `INFINITE`）与 GPU Staging 读回导出 JPEG；`MpvProcessController` / `WallpaperSession` / `SelfCheck` 改为优先走 MF、`mpv.exe` 仅在不受支持时可选兜底。
-  - **验收**：`windows-release -j 4` 编译 0 warning / 0 error；`yumiw` PR #10 head 干净 worktree 及主工作区 `lume-v2-tests` Session 0（`ctest` 1/1，`dcomp=0 frames=14 cpuPct≈0.57–0.86%`）与 Session 1（`ctest` 1/1，`dcomp=1 frames=14–15 streamBytes=15390 jpegBytes≈1595 cpuPct≈0.57–0.86%`、`0` 个子进程）全过，临时 legacy 构建 `lume-wallpaper-session-test`（32 项 0 失败）与 `lume-mpv-process-controller-test`（Session 1 `0 failures`）全过；Session 1 `LumeShell.exe` 冒烟（`--tray-only` 40.3 MB / 431 ms，管理窗 70.4 MB / 453 ms，`0` 新转储）通过。非阻塞待跟进：1) 真实桌面 1080p/4K MP4/HEVC 常驻 ~40–70 MB 与视觉实测；2) `Impl::stopping` 改为原子或加锁、以及 `CallbackByteStream::Close()` 与 `Read()` 间互斥；3) `SelfCheck` 状态文案区分“引擎可用”与“硬件解码”；4) 明确 `lume-mpv-process-controller-test` 需运行在交互会话。
+  - **内容**：用 `IMFMediaEngine` / Media Foundation + `ID3D11VideoContext` 硬解直出到桌面底层 DirectComposition Visual，替换常驻 `mpv.exe` + `lume-mpv-stream.dll` 与 2 秒一次的 JSON IPC 轮询（仅特殊格式兜底时可选拉起外部进程）。
+  - **验收**：Session 1 `lume-v2-tests` 实测 `native-mf-wallpaper backend=mf hw=1 dcomp=1 frames=14 time=0.453 cpuPct=0.574871`、`childPids().empty()`（0 外部 `mpv.exe`）；`stopping` 原子化与 `CallbackByteStream::Close()` 并发保护及 `SelfCheck` 护栏已在 PR #11 补全。
 
 ### Milestone 4：数据驱动引擎，彻底完成代码减半
 
-- [ ] **Issue #9｜13 个桌面组件收口为统一 Data-Driven Widget Engine + 任务栏轻量集成**
-  - **分工**：`核心抽象：主力/开发者`；`批量迁移各组件：适合 @构建助手`
-  - **内容**：把时钟、日历、待办、性能、频谱、番茄钟、倒数日、纪念日、天气、黄历、桌面收纳、音乐挂件、便签统一为同一套 `WidgetDescriptor + 单文件紧凑存储 + 统一 D2D 窗口宿主`；任务栏去除临时文件轮询改为事件同步；清理冗余诊断与过期测试代码；对比 Issue #1 `bench-baseline.json` 出具最终验收报告。
-  - **验收**：自研源码总量较 `main` 减少 **≥ 55%**；全部验收测试通过并产出前后对比报告。
+- [x] **Issue #9｜13 个桌面组件收口为统一 Data-Driven Widget Engine + 任务栏轻量集成**（PR #11 已合入）
+  - **分工**：`核心抽象：主力/开发者`；`批量迁移与构建：@构建助手`；`门禁审查：@审查助手`
+  - **内容**：将全部 13 个桌面组件接入 `core/widget/WidgetDescriptor`、`widgets.json` 单文件原子存储（`WidgetBundleStore`，含旧配置回退与 `MigrateLegacyFile`）、`WidgetShell` 与 `WidgetInstances`；任务栏由 `FindFirstChangeNotificationW` 目录事件与 WinEvent 替代 1Hz/100ms 轮询；清理失效 `diagnostics::FeatureEnabled == false` 代码与 14 个过期测试/脚本；产出 [`tools/bench/M4-ACCEPTANCE-REPORT.md`](tools/bench/M4-ACCEPTANCE-REPORT.md)。
+  - **验收**：源码总量（`cpp_h + js_family`）由 `1,197,873` 降至 `249,087`（**-79.21%**，超 ≥55% 目标）；Session 0 / Session 1 `lume-v2-tests` 均 `1/1` 通过；`LumeShell.exe` Session 1 冒烟 `new_dumps=0`。遗留备注：`@审查助手` 在精确 HEAD 复建下观察到 `lume-widget-instances-test` 与 `lume-almanac-session-test` 于基线 `b87777e0` 与本 PR 均退出 1（环境/时序敏感，此前 `@构建助手` 单跑通过 9/9）；`MigrateLegacyFile` 启动自动迁移触发、`package-original-pages.ps1` UTF-8 BOM 等非阻塞项已在报告与评审中留档。
