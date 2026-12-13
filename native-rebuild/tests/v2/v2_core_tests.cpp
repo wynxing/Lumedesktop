@@ -1,4 +1,13 @@
+#include "apps/shell/almanac_session.h"
 #include "apps/shell/music_provider_account_session.h"
+#include "apps/shell/performance_session.h"
+#include "apps/shell/widget_instances.h"
+#include "core/widget/widget_bundle_store.h"
+#include "core/widget/widget_descriptor.h"
+#include "core/widget/widget_preferences_store.h"
+#include "platform/windows/local_settings_file_store.h"
+#include "core/taskbar/taskbar_controller.h"
+#include "platform/windows/taskbar/taskbar_runtime.h"
 #include "core/music/music_host_protocol.h"
 #include "core/music/music_model.h"
 #include "core/settings/json_settings_codec.h"
@@ -42,6 +51,7 @@
 #include <fstream>
 #include <iostream>
 #include <memory>
+#include <set>
 #include <string>
 #include <thread>
 
@@ -1245,6 +1255,181 @@ void TestNativeMediaFoundationWallpaper() {
     std::filesystem::remove_all(tempDir, ec);
     Expect(!std::filesystem::exists(tempDir, ec), "MF test files released and removed with zero lock leaks");
 }
+
+void TestUnifiedWidgetEngine() {
+    const auto& descriptors = lume::widget::AllWidgetDescriptors();
+    Expect(descriptors.size() == 13, "all 13 desktop widgets registered in WidgetDescriptor table");
+    std::set<std::string_view> ids, files;
+    for (const auto& d : descriptors) {
+        Expect(!d.id.empty() && !d.legacyFile.empty() && !d.windowTitle.empty(),
+               "widget descriptor has id, legacy file, and localized title");
+        Expect(d.limits.minWidth <= d.limits.defaultWidth && d.limits.defaultWidth <= d.limits.maxWidth,
+               "widget descriptor width limits are ordered");
+        Expect(d.limits.minHeight <= d.limits.defaultHeight && d.limits.defaultHeight <= d.limits.maxHeight,
+               "widget descriptor height limits are ordered");
+        ids.insert(d.id);
+        files.insert(d.legacyFile);
+    }
+    Expect(ids.size() == 13 && files.size() == 13, "all 13 widget descriptors have unique ids and filenames");
+    Expect(lume::widget::FindWidgetDescriptor("clock") != nullptr &&
+           lume::widget::FindWidgetDescriptor("pomodoro") != nullptr &&
+           lume::widget::FindWidgetDescriptor("organizer") != nullptr &&
+           lume::widget::FindWidgetDescriptor("notes") != nullptr &&
+           lume::widget::FindWidgetDescriptor("unknown-widget") == nullptr,
+           "FindWidgetDescriptor resolves known widgets cleanly");
+    Expect(lume::widget::IsKnownWidgetFileName("performance-preferences.json") &&
+           lume::widget::IsKnownWidgetFileName("pomodoro-preferences.json.instance-2.json.timer") &&
+           !lume::widget::IsKnownWidgetFileName("notes.json") &&
+           !lume::widget::IsKnownWidgetFileName("application-settings.json"),
+           "widget file classifier covers widget configs and sidecars while excluding non-widget files");
+
+    std::error_code ec;
+    const auto tempRoot = std::filesystem::temp_directory_path() /
+        (L"lume-v2-widget-engine-" + std::to_wstring(GetCurrentProcessId()));
+    std::filesystem::remove_all(tempRoot, ec);
+    std::filesystem::create_directories(tempRoot, ec);
+    Expect(std::filesystem::exists(tempRoot, ec), "widget engine temp directory created");
+
+    lume::platform::windows::LocalSettingsFileStore disk;
+    const auto bundlePath = (tempRoot / "widgets.json").u8string();
+    {
+        lume::widget::WidgetBundleStore bundle(disk, bundlePath);
+        lume::widget::PreferencesStore perfStore(bundle, lume::widget::DescriptorFor(lume::widget::WidgetKind::Performance).limits);
+        lume::widget::PreferencesStore almanacStore(bundle, lume::widget::DescriptorFor(lume::widget::WidgetKind::Almanac).limits);
+        auto perf = lume::widget::Defaults(lume::widget::DescriptorFor(lume::widget::WidgetKind::Performance).limits);
+        perf.frosted = true;
+        perf.width = 410;
+        auto alm = lume::widget::Defaults(lume::widget::DescriptorFor(lume::widget::WidgetKind::Almanac).limits);
+        alm.locked = true;
+
+        const auto perfFile = (tempRoot / "performance-preferences.json").u8string();
+        const auto almanacFile = (tempRoot / "almanac-preferences.json").u8string();
+        const auto timerSidecar = (tempRoot / "pomodoro-preferences.json.timer").u8string();
+        const auto appFile = (tempRoot / "application-settings.json").u8string();
+        Expect(perfStore.Save(perfFile, perf), "WidgetBundleStore saves performance preferences into widgets.json");
+        Expect(almanacStore.Save(almanacFile, alm), "WidgetBundleStore saves almanac preferences into widgets.json");
+        Expect(bundle.Write(timerSidecar, "{\"version\":1,\"focus\":25}"), "WidgetBundleStore saves sidecar into widgets.json");
+        Expect(bundle.Write(appFile, "{\"nonWidget\":true}"), "non-widget files pass through to disk");
+
+        Expect(std::filesystem::exists(tempRoot / "widgets.json", ec), "single widgets.json file written to disk");
+        Expect(!std::filesystem::exists(tempRoot / "performance-preferences.json", ec) &&
+               !std::filesystem::exists(tempRoot / "almanac-preferences.json", ec) &&
+               !std::filesystem::exists(tempRoot / "pomodoro-preferences.json.timer", ec),
+               "individual widget preference/sidecar files are not scattered on disk");
+        Expect(std::filesystem::exists(tempRoot / "application-settings.json", ec),
+               "non-widget file written normally outside bundle");
+        Expect(bundle.EntryCount() == 3, "widgets.json tracks 3 compact entries");
+
+        // Legacy file migration path.
+        const auto legacyCountdown = (tempRoot / "countdown-preferences.json").u8string();
+        auto countdown = lume::widget::Defaults(lume::widget::DescriptorFor(lume::widget::WidgetKind::Countdown).limits);
+        std::string countdownEncoded;
+        Expect(lume::widget::Encode(countdown, countdownEncoded, lume::widget::DescriptorFor(lume::widget::WidgetKind::Countdown).limits),
+               "encode countdown legacy fixture");
+        Expect(disk.Write(legacyCountdown, countdownEncoded), "write legacy countdown fixture on disk");
+        Expect(bundle.Exists(legacyCountdown), "bundle store detects legacy file fallback");
+        Expect(bundle.MigrateLegacyFile(legacyCountdown, true), "MigrateLegacyFile imports and removes legacy file");
+        Expect(!std::filesystem::exists(tempRoot / "countdown-preferences.json", ec) && bundle.EntryCount() == 4,
+               "migrated legacy file removed from disk and merged into widgets.json");
+
+        // Re-verify WidgetShell-backed sessions wired to WidgetBundleStore.
+        lume::shell::WidgetInstances<lume::shell::AlmanacSession> almanacs(
+            almanacFile, lume::ui::PageCommand::AlmanacInstanceFirst, lume::ui::PageCommand::AlmanacEnable,
+            [](const std::wstring&, bool) {},
+            [&bundle](std::string p, lume::shell::AlmanacSession::Notify n) {
+                return std::make_unique<lume::shell::AlmanacSession>(
+                    GetModuleHandleW(nullptr), std::move(p), std::move(n), [] {}, &bundle);
+            },
+            [](const lume::shell::AlmanacSession& s) { return s.Snapshot().enabled; }, &bundle);
+        lume::shell::PerformanceSession perfSession(
+            GetModuleHandleW(nullptr), perfFile, [](const std::wstring&, bool) {}, [] {}, &bundle);
+
+        const auto almReady = almanacs.HandlePage(lume::ui::PageCommand::Ready);
+        const auto perfReady = perfSession.HandlePage(lume::ui::PageCommand::Ready);
+        Expect(almReady && almReady->find(L"\"type\":\"almanac-state\"") != std::wstring::npos &&
+               almReady->find(L"\"locked\":true") != std::wstring::npos,
+               "WidgetShell AlmanacSession restores locked state from widgets.json bundle");
+        Expect(perfReady && perfReady->find(L"\"type\":\"performance-state\"") != std::wstring::npos &&
+               perfReady->find(L"\"material\":\"frosted-glass\"") != std::wstring::npos,
+               "WidgetShell PerformanceSession restores frosted state from widgets.json bundle");
+
+        DWORD sessionId = 0;
+        ProcessIdToSessionId(GetCurrentProcessId(), &sessionId);
+        if (sessionId != 0) {
+            Expect(almanacs.Restore(), "AlmanacSession Restore succeeds in interactive session");
+            const auto enabledReply = almanacs.HandlePage(lume::ui::PageCommand::AlmanacEnable);
+            Expect(enabledReply && enabledReply->find(L"\"running\":true") != std::wstring::npos &&
+                   almanacs->Running(),
+                   "WidgetShell AlmanacSession launches live HWND in interactive session");
+            almanacs.HandlePage(lume::ui::PageCommand::AlmanacDisable);
+            almanacs.Shutdown();
+        }
+    }
+
+    // Reload from persisted widgets.json in a fresh store instance.
+    lume::widget::WidgetBundleStore reloaded(disk, bundlePath);
+    std::string sidecarOut;
+    Expect(reloaded.EntryCount() == 4 &&
+           reloaded.ReadEntry("pomodoro-preferences.json.timer", sidecarOut) &&
+           sidecarOut == "{\"version\":1,\"focus\":25}",
+           "fresh WidgetBundleStore reloads all entries atomically from widgets.json");
+
+    std::filesystem::remove_all(tempRoot, ec);
+    std::cout << "widget-engine descriptors=13 bundleEntries=4 singleFile=1\n";
+}
+
+void TestTaskbarEventDrivenSync() {
+    std::error_code ec;
+    const auto tempRoot = std::filesystem::temp_directory_path() /
+        (L"lume-v2-taskbar-signal-" + std::to_wstring(GetCurrentProcessId()));
+    std::filesystem::remove_all(tempRoot, ec);
+    std::filesystem::create_directories(tempRoot, ec);
+
+    const HANDLE dirSignal = FindFirstChangeNotificationW(
+        tempRoot.c_str(), FALSE, FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_SIZE);
+    Expect(dirSignal && dirSignal != INVALID_HANDLE_VALUE, "FindFirstChangeNotificationW opens status dir handle");
+
+    std::thread writer([&] {
+        Sleep(20);
+        std::ofstream out(tempRoot / "core-status-1.json", std::ios::binary | std::ios::trunc);
+        out << "{\"schemaVersion\":1}";
+    });
+    const DWORD waited = WaitForSingleObject(dirSignal, 1500);
+    writer.join();
+    Expect(waited == WAIT_OBJECT_0, "directory change notification wakes immediately on status file write");
+    Expect(FindNextChangeNotification(dirSignal) != FALSE, "FindNextChangeNotification rearms cleanly");
+    FindCloseChangeNotification(dirSignal);
+
+    struct MockTaskbarPort final : lume::taskbar::ITaskbarPort {
+        lume::taskbar::Error Acquire(bool, lume::taskbar::Mode& mode) override { mode = lume::taskbar::Mode::Classic; return lume::taskbar::Error::None; }
+        void Release() override {}
+        lume::taskbar::Error ReadAutoHide(bool& v) override { v = false; return lume::taskbar::Error::None; }
+        lume::taskbar::Error SetAutoHide(bool) override { return lume::taskbar::Error::None; }
+        lume::taskbar::Error ReadClassic(std::vector<lume::taskbar::Appearance>& out) override { out.clear(); return lume::taskbar::Error::None; }
+        lume::taskbar::Error MakeTransparent(const lume::taskbar::Appearance&) override { return lume::taskbar::Error::None; }
+        lume::taskbar::RestoreResult RestoreAppearance(const lume::taskbar::Appearance&) override { return lume::taskbar::RestoreResult::Restored; }
+        lume::taskbar::Error StartCore() override { return lume::taskbar::Error::None; }
+        bool CoreAlive() const override { return false; }
+        lume::taskbar::Error StopCore(bool) override { return lume::taskbar::Error::None; }
+    };
+    MockTaskbarPort probePort;
+    Expect(probePort.StatusSignal() == 0, "ITaskbarPort default StatusSignal is 0");
+
+    lume::platform::windows::TaskbarPaths paths;
+    paths.stateFile = (tempRoot / "taskbar-state.json").u8string();
+    paths.cacheRoot = tempRoot;
+    paths.allowSystemEffects = false;
+    lume::platform::windows::TaskbarRuntime runtime(
+        paths, [] {}, nullptr,
+        [](const lume::platform::windows::TaskbarPaths&, const std::atomic_bool&) {
+            return std::make_unique<MockTaskbarPort>();
+        });
+    Expect(runtime.Apply(lume::taskbar::Preferences{}), "TaskbarRuntime accepts disabled verification state");
+    Expect(runtime.Shutdown(), "TaskbarRuntime shuts down cleanly");
+
+    std::filesystem::remove_all(tempRoot, ec);
+    std::cout << "taskbar-event-sync dirSignal=1 runtimeShutdown=1\n";
+}
 }  // namespace
 
 int RunMarkdownOpenccTests();
@@ -1263,6 +1448,8 @@ int main() {
     TestNativeNotesWindow();
     TestSharedGlassPipeline();
     TestNativeMediaFoundationWallpaper();
+    TestUnifiedWidgetEngine();
+    TestTaskbarEventDrivenSync();
     if (RunMarkdownOpenccTests() != 0) return 1;
     if (RunVisualizerEngineTests() != 0) return 1;
     if (RunVisualizerRendererTests() != 0) return 1;
