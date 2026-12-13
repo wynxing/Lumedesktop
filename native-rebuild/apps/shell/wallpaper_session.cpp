@@ -278,13 +278,13 @@ struct WallpaperSession::Impl {
         :instance(instance),options(std::move(options)),notify(std::move(notify)),
         library(this->options.root),catalogCache(this->options.root){}
     std::string SettingsPath()const{return (fs::u8path(options.root)/"preferences.json").u8string();}
-    static LRESULT CALLBACK WindowProc(HWND window,UINT message,WPARAM wparam,LPARAM lparam) {
+    static LRESULT CALLBACK WindowProc(HWND window,UINT message,WPARAM w,LPARAM l) {
         auto self=reinterpret_cast<Impl*>(GetWindowLongPtrW(window,GWLP_USERDATA));
         if(message==WM_NCCREATE) {
             self=static_cast<Impl*>(reinterpret_cast<CREATESTRUCTW*>(l)->lpCreateParams);
             SetWindowLongPtrW(window,GWLP_USERDATA,reinterpret_cast<LONG_PTR>(self));
         }
-        if(!self)return DefWindowProcW(window,message,wparam,lparam);
+        if(!self)return DefWindowProcW(window,message,w,l);
         if(message==NotifyMessage) {
             std::wstring update;
             std::vector<std::pair<std::string,std::string>> records;
@@ -351,7 +351,7 @@ struct WallpaperSession::Impl {
             SetEvent(self->wake);return TRUE;
         }
         if(message==WM_DISPLAYCHANGE){++self->gpuRefreshGeneration;++self->resumeGeneration;SetEvent(self->wake);return 0;}
-        return DefWindowProcW(window,message,wparam,lparam);
+        return DefWindowProcW(window,message,w,l);
     }
     bool Enqueue(std::function<void()> job) {
         std::lock_guard<std::mutex> lock(queueMutex);
