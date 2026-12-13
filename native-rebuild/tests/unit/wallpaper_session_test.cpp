@@ -129,6 +129,7 @@ lume::shell::WallpaperSessionOptions ImportOptions(const fs::path& root) {
     options.root=root.u8string();
     options.executable=(root/"not-a-player.exe").wstring();
     options.verification=true;
+    options.verificationDisableNativeVideo=true;
     return options;
 }
 struct ImportFixture {
@@ -617,10 +618,10 @@ void ForegroundApplicationReleasesVideo(const fs::path& base) {
         playerPid?OpenProcess(SYNCHRONIZE,FALSE,playerPid):nullptr};
     Expect(player.value!=nullptr,"open the foreground-policy video player process");
     fixture.foregroundApplication=true;
-    Expect(Wait([&]{return fixture.Player().value("pause",false);},5000),
+    Expect(Wait([&]{const auto st=fixture.Player();return st.is_object()&&st.value("pause",false);},5000),
         "balanced mode pauses video as soon as another application is foreground");
-    Expect(Wait([&]{return WaitForSingleObject(player.value,0)==WAIT_OBJECT_0&&
-        fixture.PlayerPid()==0&&fixture.Player().value("running",true)==false;},5000),
+    Expect(Wait([&]{const auto st=fixture.Player();return WaitForSingleObject(player.value,0)==WAIT_OBJECT_0&&
+        fixture.PlayerPid()==0&&st.is_object()&&st.value("running",true)==false;},5000),
         "balanced mode stops the video player to release its process and decoder");
     fixture.foregroundApplication=false;
     Expect(Wait([&]{return fixture.PlayerRunning()&&
@@ -882,7 +883,8 @@ void SessionLifecycle(const fs::path& root) {
         legacy << R"({"version":1,"ids":["cached-video"]})";
     }
     lume::shell::WallpaperSessionOptions options;
-    options.root=root.u8string();options.executable=(root/"missing-mpv.exe").wstring();options.verification=true;
+    options.root=root.u8string();options.executable=(root/"missing-mpv.exe").wstring();
+    options.verification=true;options.verificationDisableNativeVideo=true;
     unsigned notifications=0;
     std::wstring lastUpdate;
     lume::shell::WallpaperSession session(GetModuleHandleW(nullptr),options,[&](const std::wstring& update){
