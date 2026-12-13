@@ -17,6 +17,9 @@ target_link_libraries(lume-v2-tests PRIVATE
   lume-notes-session
   lume-account-session
   lume-application-settings-session
+  lume-performance-session
+  lume-almanac-session
+  lume-taskbar-windows
   lume-widget-material
   d3d11
   dwrite
