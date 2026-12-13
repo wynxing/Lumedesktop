@@ -29,6 +29,7 @@
 #include <cstdio>
 #include <cstdint>
 #include <cstring>
+#include <deque>
 #include <fstream>
 #include <memory>
 #include <mutex>
@@ -50,112 +51,20 @@ using Microsoft::WRL::ComPtr;
 
 namespace {
 
-// Capture and owner notifications normally wake a glass worker immediately.
-// These bounded waits only cover missed WinEvent hooks or a hidden owner; keep
-// them long enough to avoid a timer-driven wakeup for every widget.
 constexpr DWORD kIdleWakeFallbackMs = 64;
 constexpr DWORD kHiddenResumeWaitMs = 250;
 
-// Keep the native HWND fixed while moving a widget-sized composition visual.
-// A full-desktop swap chain per widget wastes two desktop-sized GPU textures.
 struct GlassOverlay { float x, y, width, height, radius; };
+struct GlassCanvas;
+void LogNative(const char* stage, HRESULT result = S_OK);
+}  // namespace
 
-struct GlassInstance {
-  std::shared_ptr<lume_glass::WakeSignal> wake = std::make_shared<lume_glass::WakeSignal>();
-  HWND owner = nullptr;
-  std::atomic<HWND> sceneAnchor{nullptr};
-  std::atomic<HWND> surface{nullptr};
-  std::atomic<bool> stop{false};
-  std::atomic<int> lensX{0};
-  std::atomic<int> lensY{0};
-  std::atomic<int> lensWidth{1};
-  std::atomic<int> lensHeight{1};
-  std::atomic<int> bottomInset{0};
-  std::atomic<bool> frosted{false};
-  // Liquid glass (materials/liquid-glass-studio.h), tuned by the settings of its scope.
-  std::atomic<bool> studio{false};
-  std::atomic<uint32_t> studioScope{0};
-  std::atomic<bool> panelSurface{false};
-  std::atomic<float> cornerRadius{0};
-  std::atomic<float> innerRadius{0};
-  std::atomic<float> opacity{1};
-  std::atomic<float> islandShape{1};
-  std::vector<float> islandShapeTimeline; // Protected by contentMutex, shares V7 clock.
-  // Optical profiles are intentionally separate from the material toggle.
-  // Profile 0 is the existing music/control-bar path; profile 1 is the
-  // calendar component with dynamic thickness and fluid refraction.
-  std::atomic<uint32_t> opticalProfile{0};
-  std::thread worker;
-  unsigned retirementSlot=lume_glass::CaptureRetirementQueue::Invalid;
-  winrt::handle workerExited{CreateEventW(nullptr,TRUE,FALSE,nullptr)};
-  std::atomic<unsigned> frames{0};
-  std::atomic<unsigned> sceneChecks{0};
-  std::atomic<unsigned> sources{0};
-  std::atomic<unsigned> readySources{0};
-  std::atomic<unsigned> desktopIconSources{0};
-  std::atomic<unsigned> desktopIconReady{0};
-  std::atomic<unsigned> captureFrames{0};
-  std::atomic<unsigned> deferredScenes{0};
-  std::atomic<unsigned> surfaceHides{0};
-  std::atomic<unsigned> scenePixels{0};
-  std::atomic<unsigned> surfacePixels{0};
-  std::atomic<unsigned> revision{0};
-  std::atomic<std::uint64_t> displayGeneration{0};
-  std::atomic<HRESULT> lastError{S_OK};
-  std::atomic<bool> sampleRequested{false};
-  std::atomic<unsigned> samples{0};
-  std::atomic<uint32_t> sampleColor{0};
-  // Internal diagnostics can sample the committed surface independently of
-  // foreground controls and any windows covering it on screen.
-  std::atomic<bool> outputSampleRequested{false};
-  std::atomic<unsigned> outputSamples{0};
-  std::atomic<uint32_t> outputSampleColor{0};
-  std::atomic<bool> initialized{false};
-  std::atomic<bool> frameReady{false};
-  std::atomic<bool> failed{false};
-  std::atomic<int> publishedState{-1};
-  std::mutex discsMutex;
-  std::mutex interactionMutex;
-  lume_glass::InteractionInput interactionInput;
-  lume_glass::GlassInteraction interaction; // Render worker owns presentation state.
-  std::atomic<float> interactionPressure{0};
-  std::atomic<float> interactionMotion{0};
-  std::atomic<bool> readabilityEnabled{true};
-  std::atomic<bool> lightForeground{true};
-  std::vector<GlassOverlay> discs;
-  std::vector<GlassOverlay> panels;
-  // V7 explicit lens and content layer (see material_api.h). Written on the UI
-  // thread under contentMutex; the worker reads them each frame.
-  std::mutex contentMutex;
-  bool lensOverride = false, contentEnabled = false;
-  float contentOpacity = 1;  // net content opacity from a timeline, 1 otherwise
-  std::atomic<int> stageWidth{0}, stageHeight{0};  // owner client px while the lens is explicit
-  std::atomic<int> stageX{0}, stageY{0};  // owner client origin (screen px) while the lens is explicit
-  // lensOverride 2: origin and stage fixed when the timeline is handed over
-  // (under contentMutex).
-  bool anchored = false;
-  POINT anchor{};
-  RECT anchorStage{};
-  // An explicit lens in exact (sub-pixel) screen coordinates, so its edge
-  // moves as smoothly as the content scaled inside it.
-  std::atomic<bool> lensPrecise{false};
-  std::atomic<float> lensXf{0}, lensYf{0}, lensWidthf{1}, lensHeightf{1};
-  float lensRect[4]{}, contentRect[4]{};
-  std::vector<uint32_t> contentPixels;
-  uint32_t contentPixelWidth = 0, contentPixelHeight = 0, contentGeneration = 0;
-  unsigned contentRevision = 0;
-  std::vector<LumeMaterialKeyframe> timeline;
-  float timelineStep = 0;
-  int64_t timelineStart = 0;
-  // Render thread only: the studio outline for the lens it was last built for.
-  lume_studio_shape::ShaderConstants studioShape;
-  float studioShapeKey[4]{};
-};
+#include "glass-capture.h"
+#include "glass-scene.h"
+#include "shared_backdrop.h"
+#include "dwm_backdrop.h"
 
-struct OutputCapture {
-  ComPtr<ID3D11ShaderResourceView> desktopView;
-  RECT bounds = {};
-};
+namespace {
 
 struct GlassConstants {
   float surfaceOrigin[2];
@@ -170,26 +79,156 @@ struct GlassConstants {
   float interaction[4];
   float motion[4];
   float readability[4];
-  float optical[4]; // annulus inner radius, profile, thickness scale, outer radius override
-  // Read by the liquid glass shader only; the other shaders stop at `optical`.
+  float optical[4];
   lume_studio_shape::ShaderConstants studio;
   lume_studio_shape::ControlConstants controls;
 };
 static_assert(sizeof(GlassConstants) == 2368, "HLSL cbuffer packing");
 
-// Liquid glass draws every outline: rounded rectangle, island and annulus.
+struct OutputCapture {
+  ComPtr<ID3D11ShaderResourceView> desktopView;
+  RECT bounds = {};
+};
+
+struct GlassInstance {
+  HWND owner = nullptr;
+  std::atomic<HWND> sceneAnchor{nullptr};
+  std::atomic<HWND> surface{nullptr};
+  std::atomic<bool> stop{false};
+  std::atomic<int> lensX{0};
+  std::atomic<int> lensY{0};
+  std::atomic<int> lensWidth{1};
+  std::atomic<int> lensHeight{1};
+  std::atomic<int> bottomInset{0};
+  std::atomic<bool> frosted{false};
+  std::atomic<bool> studio{false};
+  std::atomic<uint32_t> studioScope{0};
+  std::atomic<bool> panelSurface{false};
+  std::atomic<uint32_t> backdropPreference{LumeMaterialBackdropAuto};
+  std::atomic<float> cornerRadius{0};
+  std::atomic<float> innerRadius{0};
+  std::atomic<float> opacity{1};
+  std::atomic<float> islandShape{1};
+  std::vector<float> islandShapeTimeline;
+  std::atomic<uint32_t> opticalProfile{0};
+  std::atomic<UINT> effectiveDpi{96};
+
+  std::atomic<unsigned> frames{0};
+  std::atomic<unsigned> sceneChecks{0};
+  std::atomic<unsigned> sources{0};
+  std::atomic<unsigned> readySources{0};
+  std::atomic<unsigned> desktopIconSources{0};
+  std::atomic<unsigned> desktopIconReady{0};
+  std::atomic<unsigned> captureFrames{0};
+  std::atomic<unsigned> deferredScenes{0};
+  std::atomic<unsigned> surfaceHides{0};
+  std::atomic<unsigned> scenePixels{0};
+  std::atomic<unsigned> surfacePixels{0};
+  std::atomic<uint32_t> instanceScenePixels{0};
+  std::atomic<bool> usingDwmPopup{false};
+  std::atomic<unsigned> revision{0};
+  std::atomic<std::uint64_t> displayGeneration{0};
+  std::atomic<HRESULT> lastError{S_OK};
+  std::atomic<bool> sampleRequested{false};
+  std::atomic<unsigned> samples{0};
+  std::atomic<uint32_t> sampleColor{0};
+  std::atomic<bool> outputSampleRequested{false};
+  std::atomic<unsigned> outputSamples{0};
+  std::atomic<uint32_t> outputSampleColor{0};
+  std::atomic<bool> initialized{false};
+  std::atomic<bool> frameReady{false};
+  std::atomic<bool> failed{false};
+  std::atomic<int> publishedState{-1};
+
+  std::mutex discsMutex;
+  std::mutex interactionMutex;
+  lume_glass::InteractionInput interactionInput;
+  lume_glass::GlassInteraction interaction;
+  std::atomic<float> interactionPressure{0};
+  std::atomic<float> interactionMotion{0};
+  std::atomic<bool> readabilityEnabled{true};
+  std::atomic<bool> lightForeground{true};
+  std::vector<GlassOverlay> discs;
+  std::vector<GlassOverlay> panels;
+
+  std::mutex contentMutex;
+  bool lensOverride = false, contentEnabled = false;
+  float contentOpacity = 1;
+  std::atomic<int> stageWidth{0}, stageHeight{0};
+  std::atomic<int> stageX{0}, stageY{0};
+  bool anchored = false;
+  POINT anchor{};
+  RECT anchorStage{};
+  std::atomic<bool> lensPrecise{false};
+  std::atomic<float> lensXf{0}, lensYf{0}, lensWidthf{1}, lensHeightf{1};
+  float lensRect[4]{}, contentRect[4]{};
+  std::vector<uint32_t> contentPixels;
+  uint32_t contentPixelWidth = 0, contentPixelHeight = 0, contentGeneration = 0;
+  unsigned contentRevision = 0;
+  std::vector<LumeMaterialKeyframe> timeline;
+  float timelineStep = 0;
+  int64_t timelineStart = 0;
+
+  // Scheduler-thread-only rendering state.
+  lume_studio_shape::ShaderConstants studioShape{};
+  float studioShapeKey[4]{};
+
+  enum class Phase { Init, Active, Dormant, Cooldown };
+  Phase phase = Phase::Init;
+  ULONGLONG cooldownUntil = 0;
+  ULONGLONG hiddenWarmupUntil = 0;
+  ULONGLONG motionUntil = 0;
+  bool wasVisible = false;
+  bool keepCanvasOrigin = false;
+  bool keepMovedLensOrigin = false;
+  bool regionExact = false;
+  RECT surfaceCanvas{};
+  RECT previousRegion{};
+  RECT previousScreenRegion{};
+  RECT publishedRegion{};
+  float previousInnerRadius = -1.f;
+  float presentedOpacity = -1.f;
+  POINT presentedOrigin{};
+  POINT renderOrigin{};
+  unsigned presentedFrames = 0;
+  unsigned renderedRevision = 0;
+  uint64_t renderedBackdropRevision = 0;
+  int bufferWidth = 0;
+  int bufferHeight = 0;
+  std::chrono::steady_clock::time_point interactionTime{std::chrono::steady_clock::now()};
+  int interactionX = 0;
+  int interactionY = 0;
+  bool interactionDirty = false;
+  bool timelineActive = false;
+
+  std::unique_ptr<GlassCanvas> activeCanvas;
+  std::unique_ptr<GlassCanvas> standbyCanvas;
+  std::unique_ptr<lume_glass::DwmPopupSurface> dwmPopup;
+  std::unique_ptr<GlassScene> scene;
+  ComPtr<ID3D11Texture2D> contentTexture;
+  ComPtr<ID3D11ShaderResourceView> contentView;
+  unsigned contentTextureWidth = 0;
+  unsigned contentTextureHeight = 0;
+  unsigned contentUploaded = ~0u;
+  ComPtr<ID3D11Buffer> contentConstants;
+};
+
 bool UsesStudioShader(const GlassInstance* glass) {
   return glass->studio.load(std::memory_order_relaxed);
 }
 
-// A rectangular or island liquid lens has its shadow around it, on a wider
-// click-through surface. An annulus keeps its exact window region and has none.
 bool HasWideSurface(const GlassInstance* glass) {
   return UsesStudioShader(glass) && glass->innerRadius.load(std::memory_order_relaxed) <= 0;
 }
 
-// Settings by LumeMaterialParameters::studioScope; a scope without an entry
-// uses the defaults. Never held together with g_mutex.
+bool WantsDwmPopup(const GlassInstance* glass) {
+  if (glass->backdropPreference.load(std::memory_order_relaxed) != LumeMaterialBackdropPopupDwm)
+    return false;
+  if (glass->innerRadius.load(std::memory_order_relaxed) > 0) return false;
+  // Content-bearing surfaces (ControlCenter / Launchpad) composite content in DComp.
+  return !glass->contentEnabled;
+}
+
 std::mutex g_studioMutex;
 std::unordered_map<uint32_t, LumeStudioSettings> g_studioSettings;
 
@@ -199,31 +238,50 @@ LumeStudioSettings StudioSettings(const GlassInstance* glass) {
   return found == g_studioSettings.end() ? LumeStudioSettingsDefaults : found->second;
 }
 
-// Physical px drawn around the lens: as far as the shadow of liquid glass
-// reaches (lume_studio_shape::ShadowReach), 24 px for everything else. The
-// window region, swap chain, scissor and capture all follow it.
+using GetDpiForMonitorFn = HRESULT(WINAPI*)(HMONITOR, int, UINT*, UINT*);
+
+UINT EffectiveOwnerDpi(HWND owner, GetDpiForMonitorFn cachedGetDpiForMonitor = nullptr) {
+  UINT windowDpi = owner ? GetDpiForWindow(owner) : 0;
+  if (!windowDpi) windowDpi = 96;
+  UINT monitorDpi = 96;
+  if (owner) {
+    if (const HMONITOR monitor = MonitorFromWindow(owner, MONITOR_DEFAULTTONEAREST)) {
+      if (cachedGetDpiForMonitor) {
+        UINT dx = 96, dy = 96;
+        if (SUCCEEDED(cachedGetDpiForMonitor(monitor, 0, &dx, &dy)) && dx) monitorDpi = dx;
+      } else if (const HMODULE shcore = LoadLibraryExW(L"shcore.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32)) {
+        const auto proc = GetProcAddress(shcore, "GetDpiForMonitor");
+        GetDpiForMonitorFn fn = nullptr;
+        static_assert(sizeof(fn) == sizeof(proc));
+        std::memcpy(&fn, &proc, sizeof(fn));
+        UINT dx = 96, dy = 96;
+        if (fn && SUCCEEDED(fn(monitor, 0, &dx, &dy)) && dx) monitorDpi = dx;
+        FreeLibrary(shcore);
+      }
+    }
+  }
+  return (std::max)(windowDpi, monitorDpi);
+}
+
 int SurfaceExtent(const GlassInstance* glass) {
   if (!HasWideSurface(glass)) return 24;
   const float reach = lume_studio_shape::ShadowReach(StudioSettings(glass));
-  return (std::max)(24, static_cast<int>(std::ceil(reach * GetDpiForWindow(glass->owner) / 96.0f)) + 2);
+  return (std::max)(24, static_cast<int>(std::ceil(reach * glass->effectiveDpi.load(std::memory_order_relaxed) / 96.0f)) + 2);
 }
 
 std::mutex g_mutex;
-std::unordered_map<uint32_t, std::unique_ptr<GlassInstance>> g_glasses;
+std::unordered_map<uint32_t, std::shared_ptr<GlassInstance>> g_glasses;
 uint32_t g_nextId = 1;
 
-void LogNative(const char* stage, HRESULT result = S_OK) {
-  // Persist initialization/failure stages, never per-frame timing or sample data.
-  if (std::strncmp(stage,"T ",2)!=0 && std::strncmp(stage,"Frames=",7)!=0)
-    lume::platform::windows::material_diagnostics::Write(stage,result);
+void LogNative(const char* stage, HRESULT result) {
+  if (std::strncmp(stage, "T ", 2) != 0 && std::strncmp(stage, "Frames=", 7) != 0)
+    lume::platform::windows::material_diagnostics::Write(stage, result);
   char buffer[256] = {};
   std::snprintf(buffer, sizeof(buffer), "%s hr=0x%08lx\n", stage, static_cast<unsigned long>(result));
   OutputDebugStringA(buffer);
   char logPath[MAX_PATH]{};
   const DWORD length = GetEnvironmentVariableA("LUME_GLASS_LOG", logPath, ARRAYSIZE(logPath));
   if (length > 0 && length < ARRAYSIZE(logPath)) {
-    // Frame-timing lines go to one file per worker: concurrent appends from
-    // several glass workers to one file interleave and lose lines.
     if (stage[0] == 'T' && stage[1] == ' ')
       std::snprintf(logPath + length, ARRAYSIZE(logPath) - length, ".%lu", GetCurrentThreadId());
     std::ofstream file(logPath, std::ios::app);
@@ -231,11 +289,7 @@ void LogNative(const char* stage, HRESULT result = S_OK) {
   }
 }
 
-
 HWND SurfaceInsertAfter(HWND owner, HWND surface) {
-  // A click-through foreground companion belongs between its owner and glass.
-  // Normally it is adjacent; also handle the old owner/glass/display ordering
-  // without scanning unrelated application windows on each rendered frame.
   for (HWND below = GetWindow(owner, GW_HWNDNEXT); below; below = GetWindow(below, GW_HWNDNEXT)) {
     if (below == surface || !IsWindowVisible(below)) continue;
     if (GetPropW(below, lume::window_ids::DesktopCompanionOwnerProp) == owner &&
@@ -245,26 +299,43 @@ HWND SurfaceInsertAfter(HWND owner, HWND surface) {
   return owner;
 }
 
+std::shared_ptr<lume_glass::WakeSignal> SchedulerWake();
+std::atomic<uint64_t> g_globalDisplayGeneration{0};
+std::atomic<uint32_t> g_sharedBackdropPixels{0};
+std::atomic<uint32_t> g_renderThreads{0};
+
+lume_glass::SharedDesktopBackdrop& GlobalBackdrop() {
+  static auto* backdrop = new lume_glass::SharedDesktopBackdrop;
+  return *backdrop;
+}
+
 LRESULT CALLBACK SurfaceWindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) {
   if (message == WM_NCCREATE) {
-    SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(reinterpret_cast<CREATESTRUCTW*>(lParam)->lpCreateParams));
+    SetWindowLongPtrW(hwnd, GWLP_USERDATA,
+                      reinterpret_cast<LONG_PTR>(reinterpret_cast<CREATESTRUCTW*>(lParam)->lpCreateParams));
   }
-  if (message==WM_DISPLAYCHANGE || message==WM_SETTINGCHANGE || message==WM_DPICHANGED ||
-      (message==WM_POWERBROADCAST && (wParam==PBT_APMRESUMEAUTOMATIC || wParam==PBT_APMRESUMESUSPEND))) {
-    auto* glass=reinterpret_cast<GlassInstance*>(GetWindowLongPtrW(hwnd,GWLP_USERDATA));
-    if(glass){++glass->displayGeneration;++glass->revision;glass->wake->Notify();}
+  if (message == WM_DISPLAYCHANGE || message == WM_SETTINGCHANGE || message == WM_DPICHANGED ||
+      (message == WM_POWERBROADCAST && (wParam == PBT_APMRESUMEAUTOMATIC || wParam == PBT_APMRESUMESUSPEND))) {
+    auto* glass = reinterpret_cast<GlassInstance*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    ++g_globalDisplayGeneration;
+    if (glass) {
+      ++glass->displayGeneration;
+      ++glass->revision;
+    }
+    SchedulerWake()->Notify();
   }
   if (message == lume::window_ids::GlassRestackMessage) {
     RemovePropW(hwnd, lume::window_ids::GlassRestackPendingProp);
     auto* glass = reinterpret_cast<GlassInstance*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
-    // A request can still reach the canvas that was just replaced; it is meant for the glass.
     if (glass && glass->surface != hwnd) hwnd = glass->surface;
     if (glass && !glass->stop && glass->frameReady && IsWindowVisible(glass->owner) && !IsIconic(glass->owner) &&
-        !GetPropW(glass->owner,lume::window_ids::LayerSuppressedProp)) {
+        !GetPropW(glass->owner, lume::window_ids::LayerSuppressedProp)) {
       lume::platform::windows::desktop_peek::SyncFromOwner(hwnd, glass->owner);
       SetWindowPos(hwnd, SurfaceInsertAfter(glass->owner, hwnd), 0, 0, 0, 0,
                    SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW | SWP_NOOWNERZORDER);
-    } else ShowWindow(hwnd, SW_HIDE);
+    } else if (hwnd && IsWindow(hwnd)) {
+      ShowWindow(hwnd, SW_HIDE);
+    }
     return 0;
   }
   if (message == WM_NCHITTEST) return HTTRANSPARENT;
@@ -273,52 +344,87 @@ LRESULT CALLBACK SurfaceWindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARA
   return DefWindowProcW(hwnd, message, wParam, lParam);
 }
 
+LRESULT CALLBACK DwmPopupWindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) {
+  if (message == WM_NCCREATE) {
+    SetWindowLongPtrW(hwnd, GWLP_USERDATA,
+                      reinterpret_cast<LONG_PTR>(reinterpret_cast<CREATESTRUCTW*>(lParam)->lpCreateParams));
+  }
+  if (message == WM_DISPLAYCHANGE || message == WM_SETTINGCHANGE || message == WM_DPICHANGED ||
+      (message == WM_POWERBROADCAST && (wParam == PBT_APMRESUMEAUTOMATIC || wParam == PBT_APMRESUMESUSPEND))) {
+    auto* glass = reinterpret_cast<GlassInstance*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    ++g_globalDisplayGeneration;
+    if (glass) {
+      ++glass->displayGeneration;
+      ++glass->revision;
+    }
+    SchedulerWake()->Notify();
+  }
+  if (message == lume::window_ids::GlassRestackMessage) {
+    RemovePropW(hwnd, lume::window_ids::GlassRestackPendingProp);
+    auto* glass = reinterpret_cast<GlassInstance*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    if (glass && glass->surface != hwnd) hwnd = glass->surface;
+    if (glass && !glass->stop && glass->frameReady && IsWindowVisible(glass->owner) && !IsIconic(glass->owner) &&
+        !GetPropW(glass->owner, lume::window_ids::LayerSuppressedProp)) {
+      lume::platform::windows::desktop_peek::SyncFromOwner(hwnd, glass->owner);
+      SetWindowPos(hwnd, SurfaceInsertAfter(glass->owner, hwnd), 0, 0, 0, 0,
+                   SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW | SWP_NOOWNERZORDER);
+    } else if (hwnd && IsWindow(hwnd)) {
+      ShowWindow(hwnd, SW_HIDE);
+    }
+    return 0;
+  }
+  return lume_glass::DwmPopupSurface::DefaultWindowProc(hwnd, message, wParam, lParam);
+}
+
 HMODULE MaterialModule() {
-  HMODULE module=nullptr;
+  HMODULE module = nullptr;
   GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-      reinterpret_cast<LPCWSTR>(&SurfaceWindowProc),&module);
+                     reinterpret_cast<LPCWSTR>(&SurfaceWindowProc), &module);
   return module;
 }
-HRESULT ResolvePresentationOutput(HMONITOR monitor,ComPtr<IDXGIFactory1>& factory,ComPtr<IDXGIOutput>& output) {
+
+HRESULT ResolvePresentationOutput(HMONITOR monitor, ComPtr<IDXGIFactory1>& factory, ComPtr<IDXGIOutput>& output) {
   output.Reset();
-  if(!factory || !factory->IsCurrent()) {
+  if (!factory || !factory->IsCurrent()) {
     factory.Reset();
-    const auto result=CreateDXGIFactory1(IID_PPV_ARGS(factory.GetAddressOf()));
-    if(FAILED(result))return result;
+    const auto result = CreateDXGIFactory1(IID_PPV_ARGS(factory.GetAddressOf()));
+    if (FAILED(result)) return result;
   }
-  // The output providing the display clock can belong to a different adapter
-  // from the shared rendering device, especially on hybrid/multi-GPU machines.
-  for(UINT a=0;;++a){
+  for (UINT a = 0;; ++a) {
     ComPtr<IDXGIAdapter1> adapter;
-    const auto adapterResult=factory->EnumAdapters1(a,adapter.GetAddressOf());
-    if(adapterResult==DXGI_ERROR_NOT_FOUND)break;
-    if(FAILED(adapterResult))return adapterResult;
-    for(UINT o=0;;++o){
+    const auto adapterResult = factory->EnumAdapters1(a, adapter.GetAddressOf());
+    if (adapterResult == DXGI_ERROR_NOT_FOUND) break;
+    if (FAILED(adapterResult)) return adapterResult;
+    for (UINT o = 0;; ++o) {
       ComPtr<IDXGIOutput> candidate;
-      const auto outputResult=adapter->EnumOutputs(o,candidate.GetAddressOf());
-      if(outputResult==DXGI_ERROR_NOT_FOUND)break;
-      if(FAILED(outputResult))return outputResult;
+      const auto outputResult = adapter->EnumOutputs(o, candidate.GetAddressOf());
+      if (outputResult == DXGI_ERROR_NOT_FOUND) break;
+      if (FAILED(outputResult)) return outputResult;
       DXGI_OUTPUT_DESC description{};
-      if(SUCCEEDED(candidate->GetDesc(&description)) && description.AttachedToDesktop && description.Monitor==monitor){
-        output=std::move(candidate);return S_OK;
+      if (SUCCEEDED(candidate->GetDesc(&description)) && description.AttachedToDesktop && description.Monitor == monitor) {
+        output = std::move(candidate);
+        return S_OK;
       }
     }
   }
   return DXGI_ERROR_NOT_FOUND;
 }
+
 bool RegisterSurfaceClass() {
   WNDCLASSW windowClass{};
-  windowClass.lpfnWndProc=SurfaceWindowProc;
-  windowClass.hInstance=MaterialModule();
-  windowClass.lpszClassName=lume::window_ids::GlassSurfaceClass;
-  return RegisterClassW(&windowClass)!=0 || GetLastError()==ERROR_CLASS_ALREADY_EXISTS;
+  windowClass.lpfnWndProc = SurfaceWindowProc;
+  windowClass.hInstance = MaterialModule();
+  windowClass.lpszClassName = lume::window_ids::GlassSurfaceClass;
+  return RegisterClassW(&windowClass) != 0 || GetLastError() == ERROR_CLASS_ALREADY_EXISTS;
 }
+
 void NotifyStatus(GlassInstance* glass) {
-  if(glass->stop)return;
-  const int state=glass->failed?3:glass->frameReady?2:glass->initialized?3:1;
-  if(glass->publishedState.exchange(state)!=state)
-    PostMessageW(glass->owner,LumeMaterialStatusChangedMessage,0,0);
+  if (glass->stop) return;
+  const int state = glass->failed ? 3 : glass->frameReady ? 2 : glass->initialized ? 3 : 1;
+  if (glass->publishedState.exchange(state) != state)
+    PostMessageW(glass->owner, LumeMaterialStatusChangedMessage, 0, 0);
 }
+
 void SignalInitialization(GlassInstance* glass, bool succeeded) {
   glass->initialized = succeeded;
   glass->failed = !succeeded;
@@ -326,21 +432,8 @@ void SignalInitialization(GlassInstance* glass, bool succeeded) {
   NotifyStatus(glass);
 }
 
-#include "glass-capture.h"
-#include "glass-scene.h"
-
-lume_glass::CaptureRetirementQueue& WorkerRetirement() {
-  static auto* queue=new lume_glass::CaptureRetirementQueue(&GlassCaptureRegistry::PinLifetime,nullptr);
-  return *queue;
-}
-void DestroyRetiredWorker(void* value) noexcept {
-  auto* glass=static_cast<GlassInstance*>(value);
-  if(glass->worker.joinable())glass->worker.join();
-  delete glass;
-}
-
 RECT OwnerMonitorBounds(HWND owner, const RECT& fallback) {
-  MONITORINFO info = { sizeof(MONITORINFO) };
+  MONITORINFO info = {sizeof(MONITORINFO)};
   const HMONITOR monitor = MonitorFromWindow(owner, MONITOR_DEFAULTTONEAREST);
   if (monitor && GetMonitorInfoW(monitor, &info)) return info.rcMonitor;
   return fallback;
@@ -356,12 +449,8 @@ void RefreshLiveLens(GlassInstance* glass) {
     std::lock_guard<std::mutex> lock(glass->contentMutex);
     if (!glass->lensOverride) glass->stageWidth.store(0, std::memory_order_relaxed);
     if (glass->lensOverride) {
-      const float scale = GetDpiForWindow(glass->owner) / 96.0f;
+      const float scale = glass->effectiveDpi.load(std::memory_order_relaxed) / 96.0f;
       if (glass->anchored) {
-        // An anchored lens is placed from the owner's origin when its timeline
-        // was handed over, so a window resized and moved per frame on its own
-        // thread cannot pull the glass a frame behind; its stage is the
-        // timeline's whole extent.
         origin = glass->anchor;
         glass->stageWidth.store(glass->anchorStage.right - glass->anchorStage.left, std::memory_order_relaxed);
         glass->stageHeight.store(glass->anchorStage.bottom - glass->anchorStage.top, std::memory_order_relaxed);
@@ -389,7 +478,8 @@ void RefreshLiveLens(GlassInstance* glass) {
   glass->lensX.store(origin.x, std::memory_order_relaxed);
   glass->lensY.store(origin.y, std::memory_order_relaxed);
   glass->lensWidth.store((std::max)(1, static_cast<int>(client.right - client.left)), std::memory_order_relaxed);
-  const int inset = MulDiv(glass->bottomInset.load(std::memory_order_relaxed), GetDpiForWindow(glass->owner), 96);
+  const int inset = MulDiv(glass->bottomInset.load(std::memory_order_relaxed),
+                         static_cast<int>(glass->effectiveDpi.load(std::memory_order_relaxed)), 96);
   glass->lensHeight.store((std::max)(1, static_cast<int>(client.bottom - client.top) - inset), std::memory_order_relaxed);
 }
 
@@ -417,8 +507,6 @@ RECT SurfaceCanvasBounds(GlassInstance* glass, const RECT& desktop, const RECT& 
   const auto include = [&body](const RECT& value) {
     if (!IsRectEmpty(&value)) UnionRect(&body, &body, &value);
   };
-  // A timeline is one fixed presentation stage. Reserve its whole trajectory
-  // before showing instead of resizing/moving the HWND with every spring frame.
   if (const int width = glass->stageWidth.load(); width > 0) {
     const int x = glass->stageX.load(), y = glass->stageY.load();
     include({x, y, x + width, y + glass->stageHeight.load()});
@@ -426,7 +514,7 @@ RECT SurfaceCanvasBounds(GlassInstance* glass, const RECT& desktop, const RECT& 
   include(dockStage);
   {
     std::lock_guard<std::mutex> lock(glass->contentMutex);
-    const float scale = GetDpiForWindow(glass->owner) / 96.f;
+    const float scale = glass->effectiveDpi.load(std::memory_order_relaxed) / 96.f;
     POINT origin{};
     if (glass->anchored) origin = glass->anchor;
     else ClientToScreen(glass->owner, &origin);
@@ -452,19 +540,15 @@ RECT SurfaceCanvasBounds(GlassInstance* glass, const RECT& desktop, const RECT& 
     }
   }
   const int extent = SurfaceExtent(glass);
+  const int headroomPx = MulDiv(40, static_cast<int>(glass->effectiveDpi.load(std::memory_order_relaxed)), 96);
   RECT envelope = body;
-  InflateRect(&envelope, extent + 40, extent + 40);
+  InflateRect(&envelope, extent + headroomPx, extent + headroomPx);
   RECT clipped{};
-  // A V7 foreground may extend beyond its owner and cross a monitor edge.
-  // Capture sampling is monitor-local, but the composition canvas must retain
-  // those foreground pixels on every display in the virtual desktop.
   if (!IntersectRect(&clipped, &envelope, &desktop))
     return {desktop.left, desktop.top, desktop.left + 1, desktop.top + 1};
   const auto covers = [](const RECT& a, const RECT& b) {
     return a.left <= b.left && a.top <= b.top && a.right >= b.right && a.bottom >= b.bottom;
   };
-  // Padding alone must not turn an ordinary large widget into a fullscreen
-  // canvas. A genuine monitor-filling lens still keeps all of its pixels.
   const RECT monitor = OwnerMonitorBounds(glass->owner, desktop);
   if (covers(clipped, monitor)) {
     RECT exact = body;
@@ -472,11 +556,6 @@ RECT SurfaceCanvasBounds(GlassInstance* glass, const RECT& desktop, const RECT& 
     RECT exactClipped{};
     if (!covers(exact, monitor) && IntersectRect(&exactClipped, &exact, &desktop)) clipped = exactClipped;
   }
-  // Keep the window and its swap-chain origin fixed while the lens fits in
-  // the padded canvas. Moving the window immediately also moves the previous
-  // frame, including background pixels sampled at its old screen position.
-  // A canvas cut off by a desktop edge changes size as the lens moves; it is
-  // kept as long as it is no larger than the unclipped one.
   const auto sameExtent = [](LONG have, LONG now, LONG unclipped, bool atEdge) {
     return have == now || (atEdge && have <= unclipped);
   };
@@ -497,7 +576,7 @@ bool DrawLens(GlassInstance* glass, ID3D11DeviceContext* context, const OutputCa
               int surfaceWidth, int surfaceHeight, const RECT& sampleBounds,
               const GlassOverlay* disc = nullptr) {
   if (!output.desktopView) return true;
-  const float dpi = static_cast<float>(GetDpiForWindow(glass->owner)) / 96.0f;
+  const float dpi = static_cast<float>(glass->effectiveDpi.load(std::memory_order_relaxed)) / 96.0f;
   const bool precise = glass->lensPrecise.load(std::memory_order_relaxed);
   const float baseX = precise ? glass->lensXf.load(std::memory_order_relaxed) : static_cast<float>(glass->lensX.load(std::memory_order_relaxed));
   const float baseY = precise ? glass->lensYf.load(std::memory_order_relaxed) : static_cast<float>(glass->lensY.load(std::memory_order_relaxed));
@@ -532,11 +611,9 @@ bool DrawLens(GlassInstance* glass, ID3D11DeviceContext* context, const OutputCa
   values.effect[1] = 0.18f;
   values.effect[2] = disc && disc->radius >= 0 ? -(std::max)(0.001f, disc->radius * dpi) : 1.10f;
   if (!disc && glass->frosted) {
-    // Detached editor/picker HWNDs retain the original overlay shader profile.
-    // The whole-widget profile (-1) has different tint and blur parameters.
     values.effect[0] = glass->panelSurface ? 0.69f : -1.0f;
-    const float radius=glass->cornerRadius.load(std::memory_order_relaxed);
-    values.effect[2] = -(radius>0?radius:22.0f) * dpi;
+    const float radius = glass->cornerRadius.load(std::memory_order_relaxed);
+    values.effect[2] = -(radius > 0 ? radius : 22.0f) * dpi;
   }
   values.effect[3] = dpi;
   values.sampleBoundsMin[0] = static_cast<float>(sampleBounds.left);
@@ -553,13 +630,10 @@ bool DrawLens(GlassInstance* glass, ID3D11DeviceContext* context, const OutputCa
     values.motion[1] = state.motionY.value;
     values.motion[2] = state.lightX.value;
     values.motion[3] = state.lightY.value;
-  values.readability[0] = glass->readabilityEnabled ? 1.0f : 0.0f;
+    values.readability[0] = glass->readabilityEnabled ? 1.0f : 0.0f;
     values.readability[1] = glass->lightForeground ? 1.0f : 0.0f;
   }
   if (glass->frosted && !glass->panelSurface) {
-    // 磨砂玻璃 has no motion; its shader reads its three controls here. The
-    // overlays of a liquid glass and the frosted panel of the update notice
-    // (frosted 2) leave them zero and keep the earlier frost.
     const auto frost = StudioSettings(glass);
     values.motion[0] = frost.frostTint / 100.0f;
     values.motion[1] = frost.frostBlur / 100.0f;
@@ -567,17 +641,16 @@ bool DrawLens(GlassInstance* glass, ID3D11DeviceContext* context, const OutputCa
     values.motion[3] = 1.0f;
   }
   values.optical[0] = disc ? 0 : glass->innerRadius.load(std::memory_order_relaxed) * dpi;
-  const auto requestedProfile=glass->opticalProfile.load(std::memory_order_relaxed);
-  const auto profile=requestedProfile==6 && (disc || glass->frosted) ? 1u : requestedProfile;
-  // A negative shader marker keeps island geometry independent of Dock optics.
-  values.optical[1] = profile==5?-(1.f+glass->islandShape.load(std::memory_order_relaxed)):static_cast<float>(profile);
-  values.optical[2] = profile==5||profile==6?1.f:values.optical[1] > 2.5f ? 0.55f : values.optical[1] > 1.5f ? 0.92f : values.optical[1] > 0.5f ? 1.0f : 0.0f;
+  const auto requestedProfile = glass->opticalProfile.load(std::memory_order_relaxed);
+  const auto profile = requestedProfile == 6 && (disc || glass->frosted) ? 1u : requestedProfile;
+  values.optical[1] = profile == 5 ? -(1.f + glass->islandShape.load(std::memory_order_relaxed))
+                                   : static_cast<float>(profile);
+  values.optical[2] = profile == 5 || profile == 6 ? 1.f
+      : values.optical[1] > 2.5f ? 0.55f : values.optical[1] > 1.5f ? 0.92f : values.optical[1] > 0.5f ? 1.0f : 0.0f;
   values.optical[3] = glass->cornerRadius.load(std::memory_order_relaxed) * dpi;
   if (!disc && UsesStudioShader(glass)) {
     const float radius = lume_studio_shape::LensRadius(lensWidth, lensHeight,
         glass->cornerRadius.load(std::memory_order_relaxed), dpi);
-    // The island and the annulus have outline functions of their own in the
-    // shader; they take the radius and no contour.
     if (profile == 5 || values.optical[0] > 0) {
       values.studio.contourInfo[1] = radius;
     } else {
@@ -589,7 +662,7 @@ bool DrawLens(GlassInstance* glass, ID3D11DeviceContext* context, const OutputCa
       values.studio = glass->studioShape;
     }
     values.controls = lume_studio_shape::BuildControlConstants(StudioSettings(glass));
-    if (!HasWideSurface(glass)) values.controls.blur[2] = values.controls.blur[3] = 0;  // no room for a shadow
+    if (!HasWideSurface(glass)) values.controls.blur[2] = values.controls.blur[3] = 0;
   }
   D3D11_MAPPED_SUBRESOURCE mapped = {};
   if (FAILED(context->Map(constantBuffer, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) return false;
@@ -645,10 +718,6 @@ struct GlassCanvas {
   bool fixedOrigin = false;
   bool clickThrough = false;
 
-  // WS_EX_TRANSPARENT and HTTRANSPARENT only pass the mouse to windows of this
-  // thread: a click on the drawn margin never reaches the desktop below. A
-  // layered window is skipped by hit testing in every process, which the wide
-  // studio shadow needs. The composition content is unaffected.
   void SetClickThrough(bool enabled) {
     if (clickThrough == enabled) return;
     const LONG_PTR style = GetWindowLongPtrW(window, GWL_EXSTYLE);
@@ -686,8 +755,6 @@ struct GlassCanvas {
     feedTexture.Reset();
     HRESULT hr = resize ? swapChain->ResizeBuffers(2, w, h, DXGI_FORMAT_UNKNOWN,
         DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT) : S_OK;
-    // D3D11 rotates buffer zero after Present, so this view stays bound to
-    // the current back buffer without requesting a new view for every frame.
     if (SUCCEEDED(hr)) hr = swapChain->GetBuffer(0, IID_PPV_ARGS(backbuffer.GetAddressOf()));
     if (SUCCEEDED(hr)) hr = device->CreateRenderTargetView(backbuffer.Get(), nullptr, renderTarget.GetAddressOf());
     D3D11_TEXTURE2D_DESC description{};
@@ -712,6 +779,11 @@ struct GlassCanvas {
         L"Lume Liquid Glass", WS_POPUP, bounds.left, bounds.top, bounds.right - bounds.left,
         bounds.bottom - bounds.top, nullptr, nullptr, MaterialModule(), glass);
     if (!window) return E_FAIL;
+    // Newly created top-level popups start at the top of the non-topmost Z-order
+    // (above the manager window). Anchor below the owner immediately so it can
+    // never be observed above its ceiling before its first frame or handoff.
+    SetWindowPos(window, SurfaceInsertAfter(glass->owner, window), 0, 0, 0, 0,
+                 SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOOWNERZORDER);
     if (!SetPropW(window, L"NonRudeHWND", reinterpret_cast<HANDLE>(TRUE)) ||
         !lume::platform::windows::PublishRegion(window, CreateRectRgn(0, 0, 0, 0))) return E_FAIL;
     lume::platform::windows::desktop_peek::SyncFromOwner(window, glass->owner);
@@ -746,975 +818,6 @@ struct GlassCanvas {
   }
 };
 
-bool InitializeAndRun(GlassInstance* glass) {
-  SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-  LogNative("InitializeAndRun");
-  try {
-    lume_glass::ResetMaterialCaptureAccess();
-    lume_glass::RequireMaterialCaptureAccess(true);
-    // Windows 10 supports WGC but cannot disable its notification border.
-    // Reject that path before creating a surface, GPU device or capture pool.
-    lume_glass::RequireCaptureBorderControl([] {
-      return winrt::Windows::Foundation::Metadata::ApiInformation::IsPropertyPresent(
-          L"Windows.Graphics.Capture.GraphicsCaptureSession", L"IsBorderRequired");
-    }, [] { return static_cast<HRESULT>(winrt::to_hresult()); });
-  } catch (const lume_glass::CaptureCompatibilityFailure& error) {
-    LogNative("CaptureBorderControlUnavailable", error.error);
-    throw;
-  }
-  // Probe capture before acquiring the GPU resources for the glass scene.
-  try {
-    if (!winrt::Windows::Graphics::Capture::GraphicsCaptureSession::IsSupported()) {
-      LogNative("SceneInitialize", E_FAIL);
-      SignalInitialization(glass, false);
-      return false;
-    }
-  } catch (const winrt::hresult_error& error) {
-    lume_glass::StopOnPersistentCaptureFailure(error.code());
-    LogNative("SceneInit", error.code());
-    throw;
-  }
-  const int surfaceLeft = GetSystemMetrics(SM_XVIRTUALSCREEN);
-  const int surfaceTop = GetSystemMetrics(SM_YVIRTUALSCREEN);
-  const int surfaceWidth = (std::max)(1, GetSystemMetrics(SM_CXVIRTUALSCREEN));
-  const int surfaceHeight = (std::max)(1, GetSystemMetrics(SM_CYVIRTUALSCREEN));
-  const RECT desktopBounds{surfaceLeft, surfaceTop, surfaceLeft + surfaceWidth, surfaceTop + surfaceHeight};
-  RefreshLiveLens(glass);
-  const RECT initialDockStage = DockFrostedStage(glass);
-  const bool initialDockFixed = !IsRectEmpty(&initialDockStage);
-  RECT surfaceCanvas = SurfaceCanvasBounds(glass, desktopBounds, initialDockStage);
-  lume_glass::WindowEvents windowEvents(glass->wake);
-  // Capture lower widget surfaces in Z-order, never the current lens itself.
-  ComPtr<IDXGIFactory1> factory;
-  ComPtr<IDXGIAdapter> adapter;
-  HRESULT factoryResult = CreateDXGIFactory1(IID_PPV_ARGS(factory.GetAddressOf()));
-  if (FAILED(factoryResult)) { LogNative("CreateDXGIFactory1", factoryResult); SignalInitialization(glass, false); return false; }
-  HRESULT adapterResult = factory->EnumAdapters(0, adapter.GetAddressOf());
-  if (FAILED(adapterResult)) { LogNative("EnumAdapters", adapterResult); SignalInitialization(glass, false); return false; }
-  LogNative("FactoryAndAdapter");
-  DXGI_ADAPTER_DESC adapterDescription{};
-  if(SUCCEEDED(adapter->GetDesc(&adapterDescription))) {
-    char details[128]{};
-    std::snprintf(details,sizeof(details),"vendor=0x%04x device=0x%04x luid=%08lx:%08lx",
-        adapterDescription.VendorId,adapterDescription.DeviceId,
-        static_cast<unsigned long>(adapterDescription.AdapterLuid.HighPart),adapterDescription.AdapterLuid.LowPart);
-    lume::platform::windows::material_diagnostics::Write("GraphicsAdapter",S_OK,details);
-  }
-  std::shared_ptr<GlassCaptureRegistry::Graphics> graphics;
-  try { graphics = g_glassCaptureRegistry.AcquireGraphics(adapter.Get()); }
-  catch (const winrt::hresult_error& error) {
-    LogNative("D3D11CreateDevice", error.code()); SignalInitialization(glass, false); return false;
-  }
-  LogNative("D3D11CreateDevice");
-  ComPtr<ID3D11Device> device = graphics->device;
-  ComPtr<ID3D11DeviceContext> context = graphics->context;
-  GlassScene scene;
-  if (!scene.Initialize(graphics, glass->wake, surfaceLeft, surfaceTop, surfaceWidth, surfaceHeight)) {
-    LogNative("SceneInitialize",E_FAIL);
-    SignalInitialization(glass, false); return false;
-  }
-  OutputCapture output;
-  output.desktopView = scene.View();
-  output.bounds = {surfaceLeft, surfaceTop, surfaceLeft + surfaceWidth, surfaceTop + surfaceHeight};
-  ComPtr<IDXGIDevice> dxgiDevice;
-  ComPtr<IDXGIFactory2> factory2;
-  HRESULT dxgiResult = device.As(&dxgiDevice);
-  HRESULT factory2Result = factory.As(&factory2);
-  if (FAILED(dxgiResult) || FAILED(factory2Result)) { LogNative("QueryDCompInterfaces", FAILED(dxgiResult) ? dxgiResult : factory2Result); SignalInitialization(glass, false); return false; }
-  RefreshLiveLens(glass);
-  int surfaceExtent = SurfaceExtent(glass);
-  const auto bufferSize = [&surfaceExtent](int lens, int canvas = 0) {
-    return (((std::max)(lens + 2 * surfaceExtent, canvas) + 63) / 64) * 64;
-  };
-  int bufferWidth = initialDockFixed ? bufferSize(0, surfaceCanvas.right - surfaceCanvas.left) : bufferSize(glass->lensWidth);
-  int bufferHeight = initialDockFixed ? bufferSize(0, surfaceCanvas.bottom - surfaceCanvas.top) : bufferSize(glass->lensHeight);
-  ComPtr<IDCompositionDevice> compositionDevice;
-  auto activeCanvas = std::make_unique<GlassCanvas>();
-  std::unique_ptr<GlassCanvas> standbyCanvas;
-  HRESULT compositionResult = DCompositionCreateDevice(dxgiDevice.Get(), IID_PPV_ARGS(compositionDevice.GetAddressOf()));
-  if (SUCCEEDED(compositionResult)) compositionResult = activeCanvas->Initialize(glass, surfaceCanvas,
-      factory2.Get(), device.Get(), compositionDevice.Get(), bufferWidth, bufferHeight);
-  if (SUCCEEDED(compositionResult)) compositionResult = compositionDevice->Commit();
-  if (FAILED(compositionResult)) {
-    LogNative("DCompInit", compositionResult);
-    SignalInitialization(glass, false); return false;
-  }
-  activeCanvas->Register(glass->owner);
-  glass->surface = activeCanvas->window;
-  struct ResetCanvasHandle {
-    GlassInstance* glass;
-    ~ResetCanvasHandle() { glass->surface = nullptr; }
-  } resetCanvasHandle{glass};
-  LogNative("DCompInit");
-  ComPtr<ID3D11VertexShader> vertexShader;
-  ComPtr<ID3D11PixelShader> pixelShader;
-  ComPtr<ID3D11PixelShader> frostedShader;
-  ComPtr<ID3D11PixelShader> studioShader;
-  ComPtr<ID3D11BlendState> overlayBlend;
-  // V7 content layer resources (render worker only).
-  ComPtr<ID3D11PixelShader> contentShader;
-  ComPtr<ID3D11Buffer> contentConstants;  // b1: x = content alpha multiplier
-  ComPtr<ID3D11Texture2D> contentTexture;
-  ComPtr<ID3D11ShaderResourceView> contentView;
-  unsigned contentTextureWidth = 0, contentTextureHeight = 0;
-  unsigned contentUploaded = ~0u;
-  ComPtr<ID3D11Buffer> constantBuffer;
-  ComPtr<ID3D11SamplerState> sampler;
-  ComPtr<ID3D11RasterizerState> rasterizer;
-  namespace shaders = lume_material_bytecode;
-  if (FAILED(graphics->VertexProgram(shaders::vertex, vertexShader.GetAddressOf())) ||
-      FAILED(graphics->PixelProgram(graphics->Liquid, shaders::liquid, pixelShader.GetAddressOf()))) {
-    LogNative("ShaderInit", E_FAIL); SignalInitialization(glass, false); return false;
-  }
-  D3D11_BLEND_DESC blendDescription{};
-  auto& blend = blendDescription.RenderTarget[0];
-  blend.BlendEnable = TRUE;
-  blend.SrcBlend = blend.SrcBlendAlpha = D3D11_BLEND_ONE;
-  blend.DestBlend = blend.DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA;
-  blend.BlendOp = blend.BlendOpAlpha = D3D11_BLEND_OP_ADD;
-  blend.RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
-  if (FAILED(graphics->PixelProgram(graphics->Frosted, shaders::frosted, frostedShader.GetAddressOf())) ||
-      FAILED(graphics->PixelProgram(graphics->Studio, shaders::liquidStudio, studioShader.GetAddressOf())) ||
-      FAILED(graphics->PixelProgram(graphics->Content, shaders::contentBlit, contentShader.GetAddressOf())) ||
-      FAILED(device->CreateBlendState(&blendDescription, overlayBlend.GetAddressOf()))) {
-    LogNative("FrostedShaderInit", E_FAIL); SignalInitialization(glass, false); return false;
-  }
-  LogNative("ShaderInit");
-  D3D11_BUFFER_DESC constantDescription = {};
-  constantDescription.ByteWidth = sizeof(GlassConstants);
-  constantDescription.Usage = D3D11_USAGE_DYNAMIC;
-  constantDescription.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
-  constantDescription.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-  D3D11_SAMPLER_DESC samplerDescription = {};
-  samplerDescription.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
-  samplerDescription.AddressU = D3D11_TEXTURE_ADDRESS_CLAMP;
-  samplerDescription.AddressV = D3D11_TEXTURE_ADDRESS_CLAMP;
-  samplerDescription.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
-  samplerDescription.MaxLOD = D3D11_FLOAT32_MAX;
-  D3D11_RASTERIZER_DESC rasterizerDescription = {};
-  rasterizerDescription.FillMode = D3D11_FILL_SOLID;
-  rasterizerDescription.CullMode = D3D11_CULL_NONE;
-  rasterizerDescription.ScissorEnable = TRUE;
-  rasterizerDescription.DepthClipEnable = TRUE;
-  const HRESULT bufferResult = device->CreateBuffer(&constantDescription, nullptr, constantBuffer.GetAddressOf());
-  const HRESULT samplerResult = device->CreateSamplerState(&samplerDescription, sampler.GetAddressOf());
-  const HRESULT rasterResult = device->CreateRasterizerState(&rasterizerDescription, rasterizer.GetAddressOf());
-  if (FAILED(bufferResult) || FAILED(samplerResult) || FAILED(rasterResult)) {
-    LogNative("PipelineResources", FAILED(bufferResult) ? bufferResult : FAILED(samplerResult) ? samplerResult : rasterResult);
-    SignalInitialization(glass, false); return false;
-  }
-  LogNative("ResourceInit");
-  RefreshLiveLens(glass);
-  SignalInitialization(glass, true);
-  RECT previousRegion{}, previousScreenRegion{}, publishedRegion{};
-  bool keepCanvasOrigin = initialDockFixed;
-  bool keepMovedLensOrigin = false;
-  bool regionExact = false;
-  float previousInnerRadius=-1;
-  POINT presentedOrigin{}, renderOrigin{};
-  float presentedOpacity = -1;
-  unsigned presentedFrames = 0;
-  unsigned renderedRevision = 0;
-  bool wasVisible = false;
-  const ULONGLONG hiddenWarmupUntil = GetTickCount64() + 2000;
-  ULONGLONG motionUntil = 0;
-  ComPtr<IDXGIFactory1> presentationFactory=factory;
-  ComPtr<IDXGIOutput> presentationOutput;
-  lume_glass::DisplayTimingRefresh displayTiming;
-  lume_glass::FrameLatencyRecovery frameRecovery;
-  auto interactionTime = std::chrono::steady_clock::now();
-  int interactionX = glass->lensX, interactionY = glass->lensY;
-  bool interactionDirty = false;
-  // LUME_GLASS_TIMING (with LUME_GLASS_LOG): one line per presented frame, for
-  // frame-interval probes (launchpad_open_probe, island_expand_probe).
-  const bool frameTiming = GetEnvironmentVariableA("LUME_GLASS_TIMING", nullptr, 0) > 0;
-  // Frame sync with the owner (see the loop top).
-  bool syncPending = false;
-  LARGE_INTEGER qpcFrequency{};
-  QueryPerformanceFrequency(&qpcFrequency);
-  int64_t vblankQpc = 0;
-  const HANDLE syncTimer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
-  struct SyncTimerLease { HANDLE value; ~SyncTimerLease() { if (value) CloseHandle(value); } } syncTimerLease{syncTimer};
-  unsigned revisionAtVblank = 0;
-  double refreshMs = 1000.0 / 60;
-  auto vblankAt = std::chrono::steady_clock::now();
-  while (!glass->stop.load(std::memory_order_relaxed)) {
-    // No prompt and at most one ordinary permission RPC per second. A revoked
-    // grant retires this scene instead of continuing a now-bordered capture.
-    lume_glass::RequireMaterialCaptureAccess();
-    ++glass->sceneChecks;
-    const HRESULT deviceState=device->GetDeviceRemovedReason();
-    if (FAILED(deviceState)) {glass->lastError=deviceState;glass->failed=true;break;}
-    if (!IsWindow(glass->owner)) { glass->stop = true; break; }
-    const bool ownerVisible = IsWindowVisible(glass->owner) && !IsIconic(glass->owner) &&
-        !GetPropW(glass->owner,lume::window_ids::LayerSuppressedProp);
-    if (ownerVisible) wasVisible = true;
-    else if (wasVisible) break;
-    if (GetSystemMetrics(SM_XVIRTUALSCREEN) != surfaceLeft || GetSystemMetrics(SM_YVIRTUALSCREEN) != surfaceTop ||
-        GetSystemMetrics(SM_CXVIRTUALSCREEN) != surfaceWidth || GetSystemMetrics(SM_CYVIRTUALSCREEN) != surfaceHeight) break;
-    MSG message{};
-    while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
-      TranslateMessage(&message); DispatchMessageW(&message);
-    }
-    // Keep the last committed pixels and capture leases across ordinary
-    // application coverage. Recreating WGC/our surface here made restoring
-    // the desktop flash and repeatedly allocated capture-service buffers.
-    // Ignore capture-frame wakes while covered: no scene/dequeue/Present work
-    // is useful until the foreground observer uncovers this desktop pane.
-    if(GetPropW(glass->owner,lume::window_ids::ContentOccludedProp)) {
-      MsgWaitForMultipleObjectsEx(0,nullptr,kHiddenResumeWaitMs,QS_ALLINPUT,MWMO_INPUTAVAILABLE);
-      interactionTime=std::chrono::steady_clock::now();syncPending=false;continue;
-    }
-    // A launchpad is prepared with a hidden owner and opacity zero. Keep its
-    // first two frames warm and await a captured scene, then retain the
-    // resources without processing backdrop frames or submitting invisible
-    // GPU work. Otherwise activity elsewhere on this display kept that large
-    // hidden panel rendering continuously for the lifetime of the Dock.
-    // Explicit parameter updates may still prepare new content before Show.
-    // Bound warmup for an unavailable source; showing the owner always resumes it.
-    if (!ownerVisible && presentedFrames >= 2 &&
-        (glass->frameReady || GetTickCount64() >= hiddenWarmupUntil) &&
-        glass->revision.load() == renderedRevision) {
-      const HANDLE wakeEvent = glass->wake->Handle();
-      MsgWaitForMultipleObjectsEx(1, &wakeEvent, kHiddenResumeWaitMs,
-          QS_ALLINPUT, MWMO_INPUTAVAILABLE);
-      interactionTime = std::chrono::steady_clock::now();
-      syncPending = false;
-      continue;
-    }
-    // Resolve the display clock before using it to predict a timeline frame.
-    // Same-monitor refresh-rate/HDR changes do not necessarily change HMONITOR.
-    const auto monitor=MonitorFromWindow(glass->owner,MONITOR_DEFAULTTONEAREST);
-    const auto monitorKey=reinterpret_cast<std::uintptr_t>(monitor);
-    const auto displayGeneration=glass->displayGeneration.load();
-    const auto timingNow=GetTickCount64();
-    if(displayTiming.Due(monitorKey,displayGeneration,timingNow)){
-      const bool rebind=!presentationOutput || displayTiming.NeedsRebind(monitorKey,displayGeneration,
-          presentationFactory && presentationFactory->IsCurrent());
-      HRESULT result=S_OK;
-      if(rebind){
-        vblankQpc=0;syncPending=false;
-        result=ResolvePresentationOutput(monitor,presentationFactory,presentationOutput);
-      }
-      DXGI_OUTPUT_DESC description{};
-      if(SUCCEEDED(result))result=presentationOutput?presentationOutput->GetDesc(&description):DXGI_ERROR_NOT_FOUND;
-      if(SUCCEEDED(result) && (!description.AttachedToDesktop || description.Monitor!=monitor))result=DXGI_ERROR_NOT_FOUND;
-      if(SUCCEEDED(result)){
-        DEVMODEW mode{};mode.dmSize=sizeof(mode);
-        const double period=EnumDisplaySettingsW(description.DeviceName,ENUM_CURRENT_SETTINGS,&mode) && mode.dmDisplayFrequency>1
-            ?1000.0/mode.dmDisplayFrequency:1000.0/60;
-        const bool changed=std::abs(period-refreshMs)>.0001;
-        if(changed){refreshMs=period;vblankQpc=0;syncPending=false;}
-        if(rebind||changed){
-          char detail[128]{};
-          std::snprintf(detail,sizeof(detail),"generation=%llu refreshHz=%.2f rebind=%u",
-              static_cast<unsigned long long>(displayGeneration),1000.0/refreshMs,rebind?1u:0u);
-          lume::platform::windows::material_diagnostics::Write("DisplayTimingReady",S_OK,detail);
-        }
-      }else{
-        presentationOutput.Reset();presentationFactory.Reset();vblankQpc=0;syncPending=false;
-        LogNative("DisplayTimingResolve",result);
-      }
-      displayTiming.Checked(monitorKey,displayGeneration,timingNow,SUCCEEDED(result));
-    }
-    // V7 timeline: place this frame where the owner's motion is at the moment
-    // the frame reaches the screen (the next refresh), whatever its thread does.
-    bool timelineActive = false;
-    {
-      std::lock_guard<std::mutex> lock(glass->contentMutex);
-      if (!glass->timeline.empty() && glass->timelineStep > 0) {
-        LARGE_INTEGER nowQpc{};
-        QueryPerformanceCounter(&nowQpc);
-        const double ticksPerMs = static_cast<double>(qpcFrequency.QuadPart) / 1000.0;
-        double display = static_cast<double>(nowQpc.QuadPart);
-        if (vblankQpc) {
-          const double period = refreshMs * ticksPerMs;
-          const double since = display - static_cast<double>(vblankQpc);
-          display = static_cast<double>(vblankQpc) + period * (std::max)(1.0, std::ceil(since / period));
-        }
-        const double t = (display - static_cast<double>(glass->timelineStart)) / ticksPerMs / glass->timelineStep;
-        const size_t last = glass->timeline.size() - 1;
-        const double clamped = (std::max)(0.0, (std::min)(static_cast<double>(last), t));
-        const size_t index = static_cast<size_t>(clamped);
-        const auto& a = glass->timeline[index];
-        const auto& b = glass->timeline[(std::min)(last, index + 1)];
-        const float f = static_cast<float>(clamped - static_cast<double>(index));
-        const auto mix = [f](float x, float y) { return x + (y - x) * f; };
-        glass->lensOverride = true;
-        glass->lensRect[0] = mix(a.lensX, b.lensX); glass->lensRect[1] = mix(a.lensY, b.lensY);
-        glass->lensRect[2] = mix(a.lensWidth, b.lensWidth); glass->lensRect[3] = mix(a.lensHeight, b.lensHeight);
-        glass->contentRect[0] = mix(a.contentX, b.contentX); glass->contentRect[1] = mix(a.contentY, b.contentY);
-        glass->contentRect[2] = mix(a.contentWidth, b.contentWidth); glass->contentRect[3] = mix(a.contentHeight, b.contentHeight);
-        glass->opacity = mix(a.opacity, b.opacity);
-        glass->contentOpacity = mix(a.contentOpacity, b.contentOpacity);
-        glass->cornerRadius = mix(a.cornerRadius, b.cornerRadius);
-        if(glass->islandShapeTimeline.size()==glass->timeline.size())
-          glass->islandShape=mix(glass->islandShapeTimeline[index],glass->islandShapeTimeline[(std::min)(last,index+1)]);
-        {
-          std::lock_guard<std::mutex> panelsLock(glass->discsMutex);
-          glass->panels.clear();
-          for (uint32_t i = 0; i < a.panelCount && i < b.panelCount; ++i) {
-            const auto& p = a.panels[i];
-            const auto& q = b.panels[i];
-            glass->panels.push_back({mix(p.x, q.x), mix(p.y, q.y), mix(p.width, q.width), mix(p.height, q.height),
-                p.radius < 0 ? p.radius : mix(p.radius, q.radius)});
-          }
-        }
-        // Keep presenting every refresh until a refresh past the last frame.
-        timelineActive = t <= static_cast<double>(last) + 1.0 / glass->timelineStep * refreshMs + 1;
-      }
-    }
-    if (timelineActive) { motionUntil = GetTickCount64() + 120; interactionDirty = true; syncPending = false; }
-    // While the owner animates it resizes its window and then submits the
-    // material, once per refresh. Wait (at most half a refresh) for this
-    // frame's submission before reading the lens, so glass and foreground
-    // reach the screen on the same refresh instead of drifting by one.
-    if (syncPending && !keepCanvasOrigin && GetTickCount64() < motionUntil) {
-      const auto deadline = vblankAt + std::chrono::duration<double, std::milli>(refreshMs / 2);
-      for (auto now = std::chrono::steady_clock::now();
-           glass->revision.load() == revisionAtVblank && now < deadline; now = std::chrono::steady_clock::now()) {
-        const auto left = std::chrono::duration<double, std::milli>(deadline - now).count();
-        // A sub-millisecond timer: a plain wait rounds up to the 15.6 ms system
-        // tick and would miss the very frame this wait is meant to keep.
-        LARGE_INTEGER due{};
-        due.QuadPart = -static_cast<LONGLONG>(left * 10000);
-        if (syncTimer && SetWaitableTimer(syncTimer, &due, 0, nullptr, nullptr, FALSE)) {
-          const HANDLE handles[2] = {glass->wake->Handle(), syncTimer};
-          WaitForMultipleObjects(2, handles, FALSE, 50);
-        } else {
-          Sleep(0);
-        }
-      }
-    }
-    syncPending = false;
-    RefreshLiveLens(glass);
-    const int stageWidth = glass->stageWidth.load(std::memory_order_relaxed);
-    const float innerRadius = glass->innerRadius.load(std::memory_order_relaxed);
-    surfaceExtent = SurfaceExtent(glass);
-    const RECT currentRegion = {glass->lensX - surfaceLeft - surfaceExtent, glass->lensY - surfaceTop - surfaceExtent,
-        glass->lensX + glass->lensWidth - surfaceLeft + surfaceExtent, glass->lensY + glass->lensHeight - surfaceTop + surfaceExtent};
-    const bool translated = !IsRectEmpty(&previousScreenRegion) &&
-        (currentRegion.left != previousScreenRegion.left || currentRegion.top != previousScreenRegion.top);
-    // The icon HWND spans the magnification range, so the frosted frame can
-    // follow the bar without moving or switching canvases on every hover frame.
-    const RECT dockStage = DockFrostedStage(glass);
-    const bool dockFixed = !IsRectEmpty(&dockStage);
-    keepMovedLensOrigin = stageWidth == 0 && innerRadius <= 0 && (keepMovedLensOrigin || translated);
-    keepCanvasOrigin = dockFixed || keepMovedLensOrigin;
-    const RECT nextCanvas = SurfaceCanvasBounds(glass, desktopBounds, dockStage, keepCanvasOrigin ? &surfaceCanvas : nullptr);
-    const int canvasWidth = keepCanvasOrigin ? nextCanvas.right - nextCanvas.left : 0;
-    const int canvasHeight = keepCanvasOrigin ? nextCanvas.bottom - nextCanvas.top : 0;
-    const bool boundsChanged = !EqualRect(&surfaceCanvas, &nextCanvas);
-    const bool replacingCanvas = keepCanvasOrigin && (boundsChanged || !activeCanvas->fixedOrigin) &&
-        IsWindowVisible(activeCanvas->window);
-    GlassCanvas* frameCanvas = activeCanvas.get();
-    if (replacingCanvas) {
-      if (!standbyCanvas) {
-        standbyCanvas = std::make_unique<GlassCanvas>();
-        const auto hr = standbyCanvas->Initialize(glass, nextCanvas, factory2.Get(), device.Get(), compositionDevice.Get(),
-            bufferSize(dockFixed ? 0 : glass->lensWidth.load(), canvasWidth),
-            bufferSize(dockFixed ? 0 : glass->lensHeight.load(), canvasHeight));
-        if (FAILED(hr)) { glass->lastError = hr; break; }
-      } else if (!standbyCanvas->Place(nextCanvas)) {
-        glass->lastError = E_FAIL; break;
-      }
-      frameCanvas = standbyCanvas.get();
-    } else if (boundsChanged) {
-      if (!activeCanvas->Place(nextCanvas)) { glass->lastError = E_FAIL; break; }
-      surfaceCanvas = nextCanvas;
-    }
-    frameCanvas->SetClickThrough(HasWideSurface(glass));
-    const auto lensRead = std::chrono::steady_clock::now();
-    const auto interactionNow = std::chrono::steady_clock::now();
-    lume_glass::InteractionInput input;
-    {
-      std::lock_guard<std::mutex> lock(glass->interactionMutex);
-      input = glass->interactionInput;
-    }
-    if (glass->frosted) input = {};
-    const int nextInteractionX = glass->lensX, nextInteractionY = glass->lensY;
-    interactionDirty |= glass->interaction.Step(input, std::chrono::duration<float>(interactionNow - interactionTime).count(),
-        static_cast<float>(nextInteractionX - interactionX), static_cast<float>(nextInteractionY - interactionY),
-        GetDpiForWindow(glass->owner) / 96.f);
-    interactionTime = interactionNow; interactionX = nextInteractionX; interactionY = nextInteractionY;
-    glass->interactionPressure = glass->interaction.pressure.value;
-    glass->interactionMotion = std::hypot(glass->interaction.motionX.value, glass->interaction.motionY.value);
-    RECT localRegion = currentRegion;
-    OffsetRect(&localRegion, surfaceLeft - nextCanvas.left, surfaceTop - nextCanvas.top);
-    const bool geometryChanged = !EqualRect(&localRegion, &previousRegion) || innerRadius!=previousInnerRadius;
-    if (!EqualRect(&currentRegion, &previousScreenRegion) || geometryChanged) motionUntil = GetTickCount64() + 120;
-    previousScreenRegion = currentRegion;
-    // A plain lens publishes its window region exactly only at rest. While it
-    // moves or resizes the region only grows (with headroom): a new region
-    // every frame cost 1-5 ms and made the glass miss vblanks. Outside the
-    // lens the swap chain is transparent, so a larger region shows nothing.
-    const bool plain = innerRadius <= 0;
-    RECT regionTarget = localRegion;
-    bool publish = false;
-    if (replacingCanvas) {
-      publish = true;
-    } else if (!plain) {
-      publish = geometryChanged;
-    } else if (geometryChanged && presentedFrames > 0 && !IsRectEmpty(&publishedRegion)) {
-      RECT grown{};
-      UnionRect(&grown, &publishedRegion, &localRegion);
-      if (!EqualRect(&grown, &publishedRegion)) {
-        InflateRect(&grown, (localRegion.right - localRegion.left) / 8, (localRegion.bottom - localRegion.top) / 8);
-        regionTarget = grown;
-        publish = true;
-      }
-    } else if (geometryChanged) {
-      publish = true;  // first frame
-    } else if (!regionExact && GetTickCount64() >= motionUntil) {
-      publish = true;  // settled: the exact region again
-    }
-    if (publish) {
-      HRGN region = CreateRectRgn(regionTarget.left, regionTarget.top, regionTarget.right, regionTarget.bottom);
-      if(!plain){
-        DeleteObject(region);
-        const float ownerDpi=GetDpiForWindow(glass->owner)/96.0f;
-        const int left=glass->lensX-surfaceCanvas.left,top=glass->lensY-surfaceCanvas.top;
-        const int width=glass->lensWidth,height=glass->lensHeight;
-        const int edge=static_cast<int>(std::lround(8*ownerDpi));
-        const int hole=static_cast<int>(std::lround(innerRadius*ownerDpi));
-        region=lume::platform::windows::CreateAnnularRegion(
-            {left+edge,top+edge,left+width-edge,top+height-edge},
-            {left+width/2-hole,top+height/2-hole,left+width/2+hole,top+height/2+hole});
-      }
-      if (!lume::platform::windows::PublishRegion(frameCanvas->window,region)) {
-        glass->lastError=E_FAIL;glass->frameReady=false;
-        ShowWindow(glass->surface,SW_HIDE);break;
-      }
-      publishedRegion = regionTarget;
-      regionExact = EqualRect(&regionTarget, &localRegion) != FALSE;
-    }
-    if (geometryChanged) {
-      previousRegion = localRegion;
-      previousInnerRadius = innerRadius;
-    }
-    std::unique_lock<lume::material::ContextMutex> contextLock(graphics->contextMutex, std::defer_lock);
-    lume::material::LockDispatching(contextLock, lume::window_ids::GlassRestackMessage);
-    // Clear bound resources on early exits too. The shared context must not
-    // retain this scene's swap-chain targets after its worker releases them.
-    struct ClearBindingsOnExit {
-      ID3D11DeviceContext* context;
-      std::unique_lock<lume::material::ContextMutex>& lock;
-      ~ClearBindingsOnExit() { if (lock.owns_lock()) context->ClearState(); }
-    } clearBindings{context.Get(), contextLock};
-    // Buffers follow the lens exactly only at rest. While it moves they only
-    // grow, with headroom, so a resizing lens (an opening launchpad, a
-    // spreading island) does not reallocate the swap chain every 64 px.
-    const bool lensMoving = GetTickCount64() < motionUntil;
-    const auto nextSize = [&](int lens, int current, int limit, int canvas) {
-      const int exact = bufferSize(lens, canvas);
-      if (exact > current) return lensMoving ? (std::min)((std::max)(exact, bufferSize(lens + lens / 4)), bufferSize(limit)) : exact;
-      return lensMoving ? current : exact;
-    };
-    // An explicit lens moves within its owner (with overshoot): size the
-    // buffers for that whole stage at once rather than growing mid-motion.
-    const int stageHeight = glass->stageHeight.load(std::memory_order_relaxed);
-    const int nextWidth = dockFixed ? bufferSize(0, canvasWidth) : stageWidth
-        ? (std::max)(bufferWidth, bufferSize(stageWidth + stageWidth / 5)) : nextSize(glass->lensWidth, bufferWidth, surfaceWidth, canvasWidth);
-    const int nextHeight = dockFixed ? bufferSize(0, canvasHeight) : stageWidth
-        ? (std::max)(bufferHeight, bufferSize(stageHeight + stageHeight / 5)) : nextSize(glass->lensHeight, bufferHeight, surfaceHeight, canvasHeight);
-    auto* swapChain = frameCanvas->swapChain.Get();
-    const bool resized = nextWidth != frameCanvas->width || nextHeight != frameCanvas->height;
-    if (resized) context->OMSetRenderTargets(0, nullptr, nullptr);
-    const HRESULT buffers = frameCanvas->PrepareBuffers(device.Get(), nextWidth, nextHeight);
-    if (FAILED(buffers)) { glass->lastError = buffers; break; }
-    bufferWidth = nextWidth;
-    bufferHeight = nextHeight;
-    if (resized && !replacingCanvas) presentedFrames = 0;
-    glass->surfacePixels = bufferWidth * bufferHeight;
-    // The image (Present) and the visual offset (Commit) reach DWM as two
-    // separate updates. Moving the origin with the lens every frame let DWM show
-    // a new image at the old offset now and then: the whole glass jolted by that
-    // frame's motion and back. An explicit lens draws on a fixed origin centred
-    // on its stage, so the offset holds still through the motion.
-    renderOrigin = {currentRegion.left, currentRegion.top};
-    if (keepCanvasOrigin) {
-      renderOrigin = {nextCanvas.left - surfaceLeft, nextCanvas.top - surfaceTop};
-    } else if (stageWidth) {
-      const POINT stage{glass->stageX.load(std::memory_order_relaxed) - surfaceLeft - (bufferWidth - stageWidth) / 2,
-                        glass->stageY.load(std::memory_order_relaxed) - surfaceTop - (bufferHeight - stageHeight) / 2};
-      if (currentRegion.left >= stage.x && currentRegion.top >= stage.y &&
-          currentRegion.right <= stage.x + bufferWidth && currentRegion.bottom <= stage.y + bufferHeight)
-        renderOrigin = stage;  // otherwise (outside its stage) follow the lens
-    }
-    const int renderLeft = surfaceLeft + renderOrigin.x;
-    const int renderTop = surfaceTop + renderOrigin.y;
-    ID3D11RenderTargetView* target = frameCanvas->renderTarget.Get();
-    D3D11_VIEWPORT viewport = {0, 0, static_cast<float>(bufferWidth), static_cast<float>(bufferHeight), 0, 1};
-    const auto bindPipeline = [&] {
-      context->OMSetRenderTargets(1, &target, nullptr);
-      context->OMSetBlendState(nullptr, nullptr, 0xffffffff);
-      context->RSSetState(rasterizer.Get());
-      context->RSSetViewports(1, &viewport);
-      context->IASetInputLayout(nullptr);
-      context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-      context->VSSetShader(vertexShader.Get(), nullptr, 0);
-      context->PSSetShader(pixelShader.Get(), nullptr, 0);
-      context->VSSetConstantBuffers(0, 1, constantBuffer.GetAddressOf());
-      context->PSSetConstantBuffers(0, 1, constantBuffer.GetAddressOf());
-      context->PSSetSamplers(0, 1, sampler.GetAddressOf());
-    };
-    bindPipeline();
-    const float dpi = GetDpiForWindow(glass->owner) / 96.0f;
-    const float materialZoom = (std::max)(1.0f, (std::min)(glass->lensWidth / (340.0f * dpi), glass->lensHeight / (360.0f * dpi)));
-    // The reflection reaches 24px beyond the rim with a 7.41px blur footprint.
-    // The shadow of liquid glass is subtracted from the captured desktop as far as it is drawn.
-    const int captureMargin = (std::max)(static_cast<int>(std::ceil(32.0f * dpi * materialZoom)) + 1,
-        HasWideSurface(glass) ? surfaceExtent + 2 : 0);
-    RECT region = {glass->lensX.load() - captureMargin, glass->lensY.load() - captureMargin,
-        glass->lensX.load() + glass->lensWidth.load() + captureMargin,
-        glass->lensY.load() + glass->lensHeight.load() + captureMargin};
-    // An anchored timeline already contains the complete owner trajectory.
-    // Re-reading the growing owner HWND here made the capture region change
-    // every animation frame, forcing GlassScene to rescan/rebuild its WGC scene
-    // while the island expanded. Use the fixed timeline envelope instead; the
-    // shader still follows the exact per-frame lens keyframe inside it.
-    bool anchoredStage = false;
-    if (std::lock_guard<std::mutex> lock(glass->contentMutex); glass->lensOverride) {
-      if (glass->anchored && !IsRectEmpty(&glass->anchorStage)) {
-        RECT stage = glass->anchorStage;
-        InflateRect(&stage, captureMargin, captureMargin);
-        UnionRect(&region, &region, &stage);
-        anchoredStage = true;
-      }
-      if (!anchoredStage) {
-        RECT client{};
-        POINT origin{};
-        if (GetClientRect(glass->owner, &client) && ClientToScreen(glass->owner, &origin)) {
-          const int width = client.right - client.left, height = client.bottom - client.top;
-          const float zoom = (std::max)(1.0f, (std::min)(width / (340.0f * dpi), height / (360.0f * dpi)));
-          const int margin = static_cast<int>(std::ceil(32.0f * dpi * zoom)) + 1;
-          const RECT stage = {origin.x - width / 10 - margin, origin.y - height / 10 - margin,
-              origin.x + width + width / 10 + margin, origin.y + height + height / 10 + margin};
-          UnionRect(&region, &region, &stage);
-        }
-      }
-    }
-    const RECT sampleBounds = OwnerMonitorBounds(glass->owner,
-        {surfaceLeft, surfaceTop, surfaceLeft + surfaceWidth, surfaceTop + surfaceHeight});
-    RECT monitorRegion{};
-    bool sceneChanged = false;
-    const HWND anchor=glass->sceneAnchor.load(std::memory_order_relaxed);
-    // Only the reserved wide-blur profile 4 uses the reduced backdrop; every
-    // other profile (including the liquid path) needs the full-resolution scene.
-    scene.SetBackdropScale(glass->opticalProfile.load(std::memory_order_relaxed) == 4 ? 4 : 1);
-    if (IntersectRect(&monitorRegion, &region, &sampleBounds))
-      sceneChanged = scene.Render(anchor&&IsWindow(anchor)?anchor:glass->owner,
-          glass->surface, monitorRegion, device.Get(), context.Get(),contextLock,bindPipeline);
-    output.desktopView = scene.View();
-    output.bounds = scene.PresentationBounds(monitorRegion);
-    glass->scenePixels = scene.Pixels();
-    glass->sources = scene.sourceCount;
-    glass->readySources = scene.readyCount;
-    glass->desktopIconSources = scene.desktopIconSources;
-    glass->desktopIconReady = scene.desktopIconReady;
-    glass->captureFrames = scene.captureFrames;
-    glass->deferredScenes = scene.deferredScenes;
-    if (glass->sampleRequested.exchange(false)) {
-      glass->sampleColor = scene.Sample(device.Get(), context.Get(), glass->lensX + glass->lensWidth / 2,
-          glass->lensY + glass->lensHeight / 2);
-      ++glass->samples;
-    }
-    // The shared immediate context is only held while issuing GPU work. Frame
-    // pacing and message waits must leave it available to other glass scenes.
-    context->ClearState();
-    contextLock.unlock();
-    if(glass->stop)break;
-    if (replacingCanvas && !scene.Presentable()) {
-      WaitForSingleObject(glass->wake->Handle(), 16);
-      continue;
-    }
-    if (!replacingCanvas && GetTickCount64() >= motionUntil) standbyCanvas.reset();
-    const unsigned revision = glass->revision.load();
-    if (presentedFrames >= 2 && GetTickCount64() >= motionUntil && !sceneChanged && !interactionDirty && revision == renderedRevision) {
-      // Capture frames and window events wake each consumer independently.
-      // Keep a bounded fallback for missed shell events and capture retries.
-      // Do not consume the swap-chain semaphore until a frame is needed.
-      const HANDLE wakeEvent = glass->wake->Handle();
-      MsgWaitForMultipleObjectsEx(1, &wakeEvent, windowEvents.Available() ? 250 : kIdleWakeFallbackMs,
-          QS_ALLINPUT, MWMO_INPUTAVAILABLE);
-      // A new press after an idle wait starts now, not 250ms in the past.
-      interactionTime = std::chrono::steady_clock::now() - std::chrono::milliseconds(8);
-      continue;
-    }
-    // Messages (window events from anything on the desktop, the owner's own
-    // moves) arrive several times per frame. Handle them and keep waiting for
-    // the frame slot: restarting the loop on each one made the glass miss
-    // frames whenever something else on the desktop was animating.
-    const ULONGLONG waitEnd = GetTickCount64() + 1000;
-    const HANDLE frameLatencyWaitableObject = frameCanvas->latency.get();
-    DWORD wait = WAIT_TIMEOUT;
-    for (;;) {
-      const ULONGLONG now = GetTickCount64();
-      wait = now >= waitEnd ? WAIT_TIMEOUT : MsgWaitForMultipleObjectsEx(1, &frameLatencyWaitableObject,
-          static_cast<DWORD>(waitEnd - now), QS_ALLINPUT, MWMO_INPUTAVAILABLE);
-      if (wait != WAIT_OBJECT_0 + 1) break;
-      MSG pending{};
-      while (PeekMessageW(&pending, nullptr, 0, 0, PM_REMOVE)) { TranslateMessage(&pending); DispatchMessageW(&pending); }
-      if (glass->stop.load(std::memory_order_relaxed)) break;
-    }
-    const DWORD waitError=wait==WAIT_FAILED?GetLastError():ERROR_SUCCESS;
-    if (glass->stop.load(std::memory_order_relaxed)) break;
-    const bool activeOwner=IsWindowVisible(glass->owner) && !IsIconic(glass->owner) &&
-        !GetPropW(glass->owner,lume::window_ids::LayerSuppressedProp);
-    if(!IsWindow(glass->owner) || (wasVisible && !activeOwner))break;
-    if (wait == WAIT_TIMEOUT) {
-      if (replacingCanvas) { glass->lastError = HRESULT_FROM_WIN32(ERROR_TIMEOUT); break; }
-      ++glass->revision;
-      if(frameRecovery.TimedOut(activeOwner)){
-        const HRESULT error=HRESULT_FROM_WIN32(ERROR_TIMEOUT);
-        glass->lastError=error;glass->failed=true;glass->frameReady=false;
-        char detail[96]{};std::snprintf(detail,sizeof(detail),"consecutive=%u waitMs=1000",frameRecovery.Timeouts());
-        lume::platform::windows::material_diagnostics::Write("FrameLatencyRecovery",error,detail);
-        // Run retires this scene and waits its existing two-second cooldown.
-        break;
-      }
-      continue;
-    }
-    if (wait != WAIT_OBJECT_0) {
-      glass->lastError=HRESULT_FROM_WIN32(waitError?waitError:ERROR_GEN_FAILURE);
-      glass->failed=true;glass->frameReady=false;
-      LogNative("FrameLatencyWait",glass->lastError.load());break;
-    }
-    frameRecovery.Ready();
-    lume::material::LockDispatching(contextLock, lume::window_ids::GlassRestackMessage);
-    // Other workers can bind their own constant buffers, samplers and shaders
-    // while this worker waits. Restore the entire pipeline, not only its target.
-    bindPipeline();
-    const float transparent[4] = {};
-    context->ClearRenderTargetView(target, transparent);
-    context->PSSetShader(UsesStudioShader(glass) ? studioShader.Get() :
-        glass->frosted ? frostedShader.Get() : pixelShader.Get(), nullptr, 0);
-    if (!DrawLens(glass, context.Get(), output, constantBuffer.Get(), renderLeft, renderTop, bufferWidth, bufferHeight,
-                  sampleBounds)) break;
-    std::vector<GlassOverlay> discs;
-    {
-      std::lock_guard<std::mutex> lock(glass->discsMutex);
-      discs = glass->discs;
-      discs.insert(discs.end(), glass->panels.begin(), glass->panels.end());
-    }
-    context->PSSetShader(frostedShader.Get(), nullptr, 0);
-    context->OMSetBlendState(overlayBlend.Get(), nullptr, 0xffffffff);
-    bool discsDrawn = true;
-    for (const auto& disc : discs) {
-      if (!DrawLens(glass, context.Get(), output, constantBuffer.Get(), renderLeft, renderTop, bufferWidth, bufferHeight,
-                    sampleBounds, &disc)) {
-        discsDrawn = false; break;
-      }
-    }
-    context->OMSetBlendState(nullptr, nullptr, 0xffffffff);
-    if (!discsDrawn) break;
-    // V7 content layer: the owner's foreground drawn over the glass in this
-    // same present, scaled on the GPU (mipmapped, so a shrunken panel stays
-    // smooth instead of shimmering).
-    {
-      std::unique_lock<std::mutex> contentLock(glass->contentMutex);
-      if (glass->contentEnabled && glass->contentPixelWidth && glass->contentPixelHeight) {
-        if (!contentView || glass->contentRevision != contentUploaded) {
-          if (!contentView || contentTextureWidth != glass->contentPixelWidth ||
-              contentTextureHeight != glass->contentPixelHeight) {
-            contentView.Reset();
-            contentTexture.Reset();
-            D3D11_TEXTURE2D_DESC contentDesc{};
-            contentDesc.Width = glass->contentPixelWidth;
-            contentDesc.Height = glass->contentPixelHeight;
-            contentDesc.MipLevels = 0;
-            contentDesc.ArraySize = 1;
-            contentDesc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-            contentDesc.SampleDesc.Count = 1;
-            contentDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
-            contentDesc.MiscFlags = D3D11_RESOURCE_MISC_GENERATE_MIPS;
-            if (SUCCEEDED(device->CreateTexture2D(&contentDesc, nullptr, contentTexture.GetAddressOf())) &&
-                SUCCEEDED(device->CreateShaderResourceView(contentTexture.Get(), nullptr, contentView.GetAddressOf()))) {
-              contentTextureWidth = contentDesc.Width;
-              contentTextureHeight = contentDesc.Height;
-            } else {
-              contentView.Reset();
-              contentTexture.Reset();
-            }
-          }
-          if (contentView) {
-            context->UpdateSubresource(contentTexture.Get(), 0, nullptr, glass->contentPixels.data(),
-                glass->contentPixelWidth * 4, 0);
-            context->GenerateMips(contentView.Get());
-            contentUploaded = glass->contentRevision;
-          }
-        }
-        const float contentScale = GetDpiForWindow(glass->owner) / 96.0f;
-        const bool precise = glass->lensPrecise.load();
-        const float contentLeft = (precise ? glass->lensXf.load() : static_cast<float>(glass->lensX.load())) +
-            glass->contentRect[0] * contentScale - renderLeft;
-        const float contentTop = (precise ? glass->lensYf.load() : static_cast<float>(glass->lensY.load())) +
-            glass->contentRect[1] * contentScale - renderTop;
-        const float contentWidth = glass->contentRect[2] * contentScale;
-        const float contentHeight = glass->contentRect[3] * contentScale;
-        // The visual's opacity scales the whole frame; the content's own
-        // opacity is net, so divide that back out.
-        const float frameOpacity = glass->opacity.load();
-        const float contentAlpha = frameOpacity > .001f ? (std::min)(1.f, glass->contentOpacity / frameOpacity) : 0.f;
-        contentLock.unlock();
-        if (!contentConstants) {
-          D3D11_BUFFER_DESC description = {};
-          description.ByteWidth = 16;
-          description.Usage = D3D11_USAGE_DYNAMIC;
-          description.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
-          description.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-          device->CreateBuffer(&description, nullptr, contentConstants.GetAddressOf());
-        }
-        D3D11_MAPPED_SUBRESOURCE mapped{};
-        const bool alphaSet = contentConstants && SUCCEEDED(context->Map(contentConstants.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped));
-        if (alphaSet) {
-          const float values[4] = {contentAlpha, 0, 0, 0};
-          std::memcpy(mapped.pData, values, sizeof(values));
-          context->Unmap(contentConstants.Get(), 0);
-        }
-        if (alphaSet && contentAlpha > 0 && contentView && contentWidth >= 1 && contentHeight >= 1) {
-          const D3D11_VIEWPORT contentViewport = {contentLeft, contentTop, contentWidth, contentHeight, 0, 1};
-          const D3D11_RECT contentScissor = {0, 0, bufferWidth, bufferHeight};
-          context->RSSetViewports(1, &contentViewport);
-          context->RSSetScissorRects(1, &contentScissor);
-          context->OMSetBlendState(overlayBlend.Get(), nullptr, 0xffffffff);
-          context->PSSetShader(contentShader.Get(), nullptr, 0);
-          context->PSSetConstantBuffers(1, 1, contentConstants.GetAddressOf());
-          context->PSSetShaderResources(0, 1, contentView.GetAddressOf());
-          context->Draw(3, 0);
-          ID3D11ShaderResourceView* none = nullptr;
-          context->PSSetShaderResources(0, 1, &none);
-          context->OMSetBlendState(nullptr, nullptr, 0xffffffff);
-          context->RSSetViewports(1, &viewport);
-        }
-      } else if (contentView) {
-        contentView.Reset();
-        contentTexture.Reset();
-      }
-    }
-    const RECT feedBounds = {renderLeft, renderTop, renderLeft + bufferWidth, renderTop + bufferHeight};
-    context->OMSetRenderTargets(0, nullptr, nullptr);
-    context->CopyResource(frameCanvas->feedTexture.Get(), frameCanvas->backbuffer.Get());
-    if (!replacingCanvas) g_glassCaptureRegistry.PublishSurface(frameCanvas->window, feedBounds, frameCanvas->feedView.Get());
-    if (glass->outputSampleRequested.exchange(false)) {
-      // Sample the shader output rather than the input backdrop.
-      const int sampleX = (std::max)(0, (std::min)(bufferWidth - 1,
-          glass->lensX.load() - renderLeft + glass->lensWidth.load() / 2));
-      const int sampleY = (std::max)(0, (std::min)(bufferHeight - 1,
-          glass->lensY.load() - renderTop + glass->lensHeight.load() / 2));
-      glass->outputSampleColor = SampleTexturePixel(device.Get(), context.Get(), frameCanvas->backbuffer.Get(), sampleX, sampleY);
-      ++glass->outputSamples;
-    }
-    glass->sources = scene.sourceCount;
-    glass->readySources = scene.readyCount;
-    glass->desktopIconSources = scene.desktopIconSources;
-    glass->desktopIconReady = scene.desktopIconReady;
-    glass->captureFrames = scene.captureFrames;
-    // Submit without a per-chain vblank interval, then wait for the output below.
-    // Multiple synchronized chains on one device otherwise halve the cadence.
-    const HRESULT presented = swapChain->Present(0, 0);
-    glass->lastError = presented;
-    if (FAILED(presented)) break;
-    const float opacity = glass->opacity.load();
-    const POINT visualOrigin{renderLeft - nextCanvas.left, renderTop - nextCanvas.top};
-    if (replacingCanvas || visualOrigin.x != presentedOrigin.x || visualOrigin.y != presentedOrigin.y || presentedFrames == 0 || opacity != presentedOpacity) {
-      frameCanvas->visual->SetOffsetX(static_cast<float>(visualOrigin.x));
-      frameCanvas->visual->SetOffsetY(static_cast<float>(visualOrigin.y));
-      frameCanvas->opacityEffect->SetOpacity(opacity);
-      frameCanvas->visual->SetEffect(opacity < 1.f ? frameCanvas->opacityEffect.Get() : nullptr);
-      const HRESULT committed = compositionDevice->Commit();
-      if (FAILED(committed)) { glass->lastError = committed; break; }
-      presentedOrigin = visualOrigin;
-      presentedOpacity = opacity;
-    }
-    ++presentedFrames;
-    frameCanvas->fixedOrigin = keepCanvasOrigin;
-    interactionDirty = false;
-    renderedRevision = revision;
-    glass->frameReady = scene.Presentable();
-    context->ClearState();
-    contextLock.unlock();
-    if (replacingCanvas) {
-      // The old window stays in screen coordinates while the replacement's
-      // first frame reaches DWM. Switch visibility in one Win32 batch.
-      lume::material::DispatchQueued(lume::window_ids::GlassRestackMessage);  // The wait below can last a display frame.
-      const HRESULT ready = compositionDevice->WaitForCommitCompletion();
-      if (FAILED(ready)) { glass->lastError = ready; break; }
-      if (glass->stop || !IsWindowVisible(glass->owner) || IsIconic(glass->owner) ||
-          GetPropW(glass->owner, lume::window_ids::LayerSuppressedProp)) break;
-      const HWND anchor = SurfaceInsertAfter(glass->owner, activeCanvas->window);
-      lume::platform::windows::desktop_peek::SyncFromOwner(frameCanvas->window, glass->owner);
-      constexpr UINT flags = SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOOWNERZORDER;
-      // The standby window is still hidden wherever it was last used, which can be
-      // above the owner. Order it first: once registered it counts as the owner's glass.
-      SetWindowPos(frameCanvas->window, anchor, 0, 0, 0, 0, flags);
-      auto batch = BeginDeferWindowPos(2);
-      if (batch) batch = DeferWindowPos(batch, activeCanvas->window, nullptr, 0, 0, 0, 0,
-          flags | SWP_HIDEWINDOW | SWP_NOZORDER);
-      if (batch) batch = DeferWindowPos(batch, frameCanvas->window, anchor, 0, 0, 0, 0, flags | SWP_SHOWWINDOW);
-      frameCanvas->Register(glass->owner);
-      g_glassCaptureRegistry.PublishSurface(frameCanvas->window, feedBounds, frameCanvas->feedView.Get());
-      if (!batch || !EndDeferWindowPos(batch)) { glass->lastError = E_FAIL; break; }
-      activeCanvas->Unregister();
-      glass->surface = frameCanvas->window;
-      activeCanvas.swap(standbyCanvas);
-      surfaceCanvas = nextCanvas;
-    }
-    // Present(0)'s latency handle can signal immediately for discarded frames.
-    // Wait on the owner's display outside the shared lock to bound submissions
-    // to its real refresh rate, including when the widget changes monitors.
-    const HRESULT vblankResult=presentationOutput?presentationOutput->WaitForVBlank():E_PENDING;
-    if(SUCCEEDED(vblankResult)){
-      vblankAt=std::chrono::steady_clock::now();
-      LARGE_INTEGER at{};QueryPerformanceCounter(&at);vblankQpc=at.QuadPart;
-      revisionAtVblank=glass->revision.load();syncPending=true;
-    }else{
-      if(presentationOutput){
-        LogNative("DisplayVBlankFailed",vblankResult);
-        presentationOutput.Reset();presentationFactory.Reset();
-        displayTiming.WaitFailed(GetTickCount64());
-      }
-      // A fallback sleep is not a vblank observation. Discard the prediction
-      // anchor and retry the output on a bounded schedule, even on the same screen.
-      vblankQpc=0;syncPending=false;Sleep(16);
-    }
-    if (frameTiming) {
-      // Absolute steady-clock milliseconds, comparable with a probe's own samples.
-      const auto absolute = [](std::chrono::steady_clock::time_point at) {
-        return std::chrono::duration<double, std::milli>(at.time_since_epoch()).count();
-      };
-      char line[128]{};
-      bool content = false; unsigned contentRev = 0;
-      { std::lock_guard<std::mutex> lock(glass->contentMutex); content = glass->contentEnabled; contentRev = glass->contentRevision; }
-      std::snprintf(line, sizeof(line), "T t=%.2f read=%.2f lens=%dx%d at=%d,%d content=%d rev=%u opacity=%.2f", absolute(std::chrono::steady_clock::now()),
-          absolute(lensRead), glass->lensWidth.load(), glass->lensHeight.load(), glass->lensX.load(), glass->lensY.load(), content ? 1 : 0, contentRev, opacity);
-      LogNative(line);
-    }
-    if (!glass->stop && glass->frameReady && IsWindowVisible(glass->owner) && !IsIconic(glass->owner) &&
-        !GetPropW(glass->owner,lume::window_ids::LayerSuppressedProp)) {
-      lume::platform::windows::desktop_peek::SyncFromOwner(glass->surface, glass->owner);
-      const HWND anchor = SurfaceInsertAfter(glass->owner, glass->surface);
-      if (!IsWindowVisible(glass->surface) || GetWindow(anchor, GW_HWNDNEXT) != glass->surface)
-        SetWindowPos(glass->surface, anchor, 0, 0, 0, 0,
-                     SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW | SWP_NOOWNERZORDER);
-    } else if (IsWindowVisible(glass->surface)) {
-      ++glass->surfaceHides;
-      ShowWindow(glass->surface, SW_HIDE);
-    }
-    if (++glass->frames == 120) {
-      char stage[128]{};
-      std::snprintf(stage, sizeof(stage), "Frames=120 Sources=%u Ready=%u DesktopIcons=%u/%u",
-          scene.sourceCount, scene.readyCount, scene.desktopIconReady, scene.desktopIconSources);
-      LogNative(stage);
-    }
-    // Publish only after the frame counter and visible surface are committed;
-    // the UI reads Status immediately in response to this asynchronous message.
-    NotifyStatus(glass);
-  }
-  return true;
-}
-
-
-bool Valid(const LumeMaterialParameters* p) {
-  return p && (p->size==LumeMaterialParametersV1Size || p->size==LumeMaterialParametersV2Size ||
-              p->size==LumeMaterialParametersV3Size || p->size==LumeMaterialParametersV4Size ||
-              p->size==LumeMaterialParametersV5Size || p->size==LumeMaterialParametersV6Size ||
-              p->size==((LumeMaterialParametersV6Size+7)&~7u) || p->size==LumeMaterialParametersV7Size ||
-              p->size==LumeMaterialParametersV8Size || p->size==sizeof(*p))
-      && p->owner && IsWindow(p->owner) && p->opticalProfile<=6 && p->panelCount<=8
-      && (p->size==LumeMaterialParametersV1Size || (std::isfinite(p->cornerRadius) && p->cornerRadius>=0))
-      && (p->size<LumeMaterialParametersV3Size || !p->sceneAnchor || IsWindow(p->sceneAnchor))
-      && (p->size<LumeMaterialParametersV4Size || p->bottomInset<=4096)
-      && (p->size<LumeMaterialParametersV5Size || (std::isfinite(p->innerRadius) && p->innerRadius>=0 && p->innerRadius<=4096))
-      && (p->size<LumeMaterialParametersV6Size || !p->opacityEnabled || (std::isfinite(p->opacity) && p->opacity>=0 && p->opacity<=1))
-      && (p->size<LumeMaterialParametersV7Size || !p->lensOverride || (std::isfinite(p->lensX) && std::isfinite(p->lensY) &&
-          std::isfinite(p->lensWidth) && std::isfinite(p->lensHeight) && p->lensWidth>=1 && p->lensHeight>=1 &&
-          p->lensWidth<=32768 && p->lensHeight<=32768))
-      && (p->size<LumeMaterialParametersV7Size || !p->contentEnabled || (p->contentPixels && p->contentPixelWidth>0 && p->contentPixelHeight>0 &&
-          p->contentPixelWidth<=8192 && p->contentPixelHeight<=8192 && std::isfinite(p->contentX) && std::isfinite(p->contentY) &&
-          std::isfinite(p->contentWidth) && std::isfinite(p->contentHeight) && p->contentWidth>=0 && p->contentHeight>=0))
-      && (p->size<LumeMaterialParametersV7Size || !p->timelineCount || (p->timeline && p->timelineCount<=8192 &&
-          std::isfinite(p->timelineStepMs) && p->timelineStepMs>=.5f && p->timelineStepMs<=100))
-      && (p->size<LumeMaterialParametersV8Size || (std::isfinite(p->islandShape)&&p->islandShape>=0&&p->islandShape<=1));
-}
-// lensOverride 2: fixes the owner origin the timeline is relative to, and its
-// whole extent in screen pixels as the stage (caller holds contentMutex).
-void AnchorStage(GlassInstance& g) {
-  POINT origin{0, 0};
-  ClientToScreen(g.owner, &origin);
-  const float scale = GetDpiForWindow(g.owner) / 96.0f;
-  float left = 1e9f, top = 1e9f, right = -1e9f, bottom = -1e9f;
-  for (const auto& k : g.timeline) {
-    left = (std::min)(left, k.lensX); top = (std::min)(top, k.lensY);
-    right = (std::max)(right, k.lensX + k.lensWidth); bottom = (std::max)(bottom, k.lensY + k.lensHeight);
-  }
-  g.anchor = origin;
-  g.anchorStage = {origin.x + static_cast<LONG>(std::floor(left * scale)), origin.y + static_cast<LONG>(std::floor(top * scale)),
-                   origin.x + static_cast<LONG>(std::ceil(right * scale)), origin.y + static_cast<LONG>(std::ceil(bottom * scale))};
-}
-void Configure(GlassInstance& g,const LumeMaterialParameters& p) {
-  // A running timeline drives the lens, content rect, opacity, radius and
-  // panels per frame; a call made meanwhile (a hover repaint, the pointer
-  // moving) must not reset them to its first frame, which blanked the panel.
-  const bool timed=p.size>=LumeMaterialParametersV7Size&&p.timelineCount>0;
-  const bool v8=p.size>=LumeMaterialParametersV8Size;
-  // frosted 4, the retired classic liquid shader, is what is left when neither flag is set.
-  g.studio=p.frosted==0||p.frosted==3;g.studioScope=p.size==sizeof(p)?p.studioScope:0u;
-  g.frosted=p.frosted==1||p.frosted==2;g.panelSurface=p.frosted==2;g.opticalProfile=p.opticalProfile;g.lightForeground=p.lightForeground!=0;
-  if(!timed)g.cornerRadius=p.size==LumeMaterialParametersV1Size?0:p.cornerRadius;
-  g.sceneAnchor=p.size>=LumeMaterialParametersV3Size?p.sceneAnchor:nullptr;
-  g.bottomInset=p.size>=LumeMaterialParametersV4Size?static_cast<int>(p.bottomInset):0;
-  g.innerRadius=p.size>=LumeMaterialParametersV5Size?static_cast<float>(p.innerRadius):0;
-  if(!timed)g.opacity=p.size>=LumeMaterialParametersV6Size&&p.opacityEnabled?p.opacity:1.f;
-  if(!timed)g.islandShape=v8?p.islandShape:1.f;
-  {std::lock_guard<std::mutex> lock(g.contentMutex);
-   const bool v7=p.size>=LumeMaterialParametersV7Size;
-   g.lensOverride=v7&&p.lensOverride!=0;
-   if(g.lensOverride&&!timed){g.lensRect[0]=p.lensX;g.lensRect[1]=p.lensY;g.lensRect[2]=p.lensWidth;g.lensRect[3]=p.lensHeight;}
-   g.contentEnabled=v7&&p.contentEnabled!=0;
-   if(!timed)g.contentOpacity=1;
-   if(g.contentEnabled){
-     if(!timed){g.contentRect[0]=p.contentX;g.contentRect[1]=p.contentY;g.contentRect[2]=p.contentWidth;g.contentRect[3]=p.contentHeight;}
-     if(p.contentGeneration!=g.contentGeneration||p.contentPixelWidth!=g.contentPixelWidth||p.contentPixelHeight!=g.contentPixelHeight){
-       g.contentPixels.assign(p.contentPixels,p.contentPixels+static_cast<size_t>(p.contentPixelWidth)*p.contentPixelHeight);
-       g.contentPixelWidth=p.contentPixelWidth;g.contentPixelHeight=p.contentPixelHeight;g.contentGeneration=p.contentGeneration;
-       ++g.contentRevision;
-     }
-   }
-   if(v7&&p.timelineCount){
-     if(p.timelineStart!=g.timelineStart||p.timelineCount!=g.timeline.size()){
-       g.timeline.assign(p.timeline,p.timeline+p.timelineCount);
-       if(v8&&p.islandShapeTimeline)
-         g.islandShapeTimeline.assign(p.islandShapeTimeline,p.islandShapeTimeline+p.timelineCount);
-       else g.islandShapeTimeline.assign(p.timelineCount,v8?p.islandShape:1.f);
-       for(auto& frame:g.timeline)frame.panelCount=(std::min)(frame.panelCount,8u);
-       g.timelineStep=p.timelineStepMs;g.timelineStart=p.timelineStart;
-       if(p.lensOverride==2)AnchorStage(g);
-       // The worker can place the lens before it next samples the timeline.
-       // Start on the first frame: what the previous motion left behind,
-       // measured from the new origin, showed the capsule somewhere else for
-       // one refresh.
-       const auto& first=g.timeline.front();
-       g.lensRect[0]=first.lensX;g.lensRect[1]=first.lensY;g.lensRect[2]=first.lensWidth;g.lensRect[3]=first.lensHeight;
-       g.contentRect[0]=first.contentX;g.contentRect[1]=first.contentY;g.contentRect[2]=first.contentWidth;g.contentRect[3]=first.contentHeight;
-       g.opacity=first.opacity;g.contentOpacity=first.contentOpacity;g.cornerRadius=first.cornerRadius;
-       g.islandShape=g.islandShapeTimeline.front();
-       std::lock_guard<std::mutex> panelsLock(g.discsMutex);
-       g.panels.clear();
-       for(uint32_t i=0;i<first.panelCount;++i){const auto& r=first.panels[i];g.panels.push_back({r.x,r.y,r.width,r.height,r.radius});}
-     }
-   }else{g.timeline.clear();g.islandShapeTimeline.clear();g.timelineStart=0;}
-   g.anchored=v7&&p.lensOverride==2&&!g.timeline.empty();}
-  {std::lock_guard<std::mutex> lock(g.interactionMutex);
-   g.interactionInput.pressed=p.pressed!=0;g.interactionInput.reducedMotion=p.reducedMotion!=0;
-   g.interactionInput.x=p.contactX;g.interactionInput.y=p.contactY;}
-  if(!timed){std::lock_guard<std::mutex> lock(g.discsMutex);g.panels.clear();
-   for(uint32_t i=0;i<p.panelCount;++i){const auto& r=p.panels[i];g.panels.push_back({r.x,r.y,r.width,r.height,r.radius});}}
-  ++g.revision;g.wake->Notify();
-}
-// The DLL can stay loaded while the last material worker closes and another
-// starts later. Release WinRT's cached activation factories before the last
-// apartment shuts down, or a subsequent scene can call an unloaded vtable.
 std::mutex g_apartmentMutex;
 unsigned g_apartmentUsers = 0;
 struct MaterialApartment {
@@ -1729,127 +832,1603 @@ struct MaterialApartment {
     winrt::uninit_apartment();
   }
 };
+}  // namespace
+
 bool InitializeCaptureCleanupApartment() noexcept {
   try {
-    // One cleanup thread lasts until process exit, including when a system
-    // capture Close never returns. Keep its apartment counted and initialized.
     static thread_local auto* apartment = new MaterialApartment;
     (void)apartment;
     return true;
   } catch (...) { return false; }
 }
-void Run(GlassInstance* raw) {
-  try {
-    MaterialApartment apartment;
-    while(!raw->stop) {
-      bool retryAllowed=true;
-      raw->readySources=0;raw->desktopIconSources=0;raw->desktopIconReady=0;
-      raw->initialized=false;raw->frameReady=false;raw->lastError=S_OK;
-      try {InitializeAndRun(raw);}
-      catch(const lume_glass::CaptureCompatibilityFailure& e){raw->lastError=e.error;SignalInitialization(raw,false);retryAllowed=false;}
-      catch(const winrt::hresult_error& e){raw->lastError=e.code();SignalInitialization(raw,false);}
-      catch(...){raw->lastError=E_FAIL;SignalInitialization(raw,false);}
-      const auto captureError = raw->lastError.load();
-      const auto* persistentFailure = lume_glass::PersistentCaptureFailureDetails(captureError);
-      raw->initialized=false;
-      raw->scenePixels=0;raw->surfacePixels=0;raw->frameReady=false;
-      raw->sources=0;raw->readySources=0;raw->desktopIconSources=0;raw->desktopIconReady=0;
-      if (persistentFailure) {
-        lume::platform::windows::material_diagnostics::Write("CaptureUnavailable", captureError, persistentFailure);
-        NotifyStatus(raw);
-        break;
-      }
-      if(!retryAllowed){
-        NotifyStatus(raw);
-        // A packaged process must have its consent prompt answered once.
-        if(lume_glass::AwaitMaterialCaptureAccess([raw]{return raw->stop.load();},
-            [raw]{WaitForSingleObject(raw->wake->Handle(),200);}))continue;
-        break;
-      }
-      if(raw->failed || FAILED(raw->lastError.load())) {
-        raw->failed=true;
-        NotifyStatus(raw);
-        // Release the failed scene before retrying, and bound retry frequency
-        // even if input/capture events keep waking the signal. Detach interrupts.
-        const ULONGLONG retryAt=GetTickCount64()+2000;
-        while(!raw->stop && GetTickCount64()<retryAt)
-          WaitForSingleObject(raw->wake->Handle(),100);
-      }
-      NotifyStatus(raw);
-      while(!raw->stop && IsWindow(raw->owner) && (!IsWindowVisible(raw->owner)||IsIconic(raw->owner)||
-          GetPropW(raw->owner,lume::window_ids::LayerSuppressedProp)||
-          GetPropW(raw->owner,lume::window_ids::ContentOccludedProp)))
-        WaitForSingleObject(raw->wake->Handle(),kHiddenResumeWaitMs);
-      if(!IsWindow(raw->owner))raw->stop=true;
-    }
-  }catch(...){raw->lastError=E_FAIL;SignalInitialization(raw,false);}
-  SetEvent(raw->workerExited.get());
+
+namespace {
+
+void RetireInstanceSurface(GlassInstance* glass) {
+  glass->surface = nullptr;
+  glass->activeCanvas.reset();
+  glass->standbyCanvas.reset();
+  glass->dwmPopup.reset();
+  glass->scene.reset();
+  glass->contentView.Reset();
+  glass->contentTexture.Reset();
+  glass->contentConstants.Reset();
+  glass->contentTextureWidth = 0;
+  glass->contentTextureHeight = 0;
+  glass->contentUploaded = ~0u;
+  glass->bufferWidth = 0;
+  glass->bufferHeight = 0;
+  glass->surfaceCanvas = {};
+  glass->previousRegion = {};
+  glass->previousScreenRegion = {};
+  glass->publishedRegion = {};
+  glass->previousInnerRadius = -1.f;
+  glass->presentedOpacity = -1.f;
+  glass->presentedFrames = 0;
+  glass->keepCanvasOrigin = false;
+  glass->keepMovedLensOrigin = false;
+  glass->regionExact = false;
+  glass->frameReady = false;
+  glass->wasVisible = false;
+  glass->scenePixels = 0;
+  glass->surfacePixels = 0;
+  glass->instanceScenePixels = 0;
+  glass->sources = 0;
+  glass->readySources = 0;
+  glass->desktopIconSources = 0;
+  glass->desktopIconReady = 0;
 }
-} // namespace
+
+class GlassScheduler {
+ public:
+  std::shared_ptr<lume_glass::WakeSignal> Wake() const { return wake_; }
+
+  void EnqueueAttach(const std::shared_ptr<GlassInstance>& instance) {
+    std::thread joinPrevious;
+    {
+      std::lock_guard<std::mutex> lock(queueMutex_);
+      pendingAttach_.push_back(instance);
+      if (!running_) {
+        if (thread_.joinable()) joinPrevious = std::move(thread_);
+      }
+    }
+    if (joinPrevious.joinable()) joinPrevious.join();
+    std::lock_guard<std::mutex> lock(queueMutex_);
+    if (!running_) {
+      running_ = true;
+      g_renderThreads.store(1, std::memory_order_relaxed);
+      try {
+        thread_ = std::thread([this] { ThreadMain(); });
+      } catch (...) {
+        running_ = false;
+        g_renderThreads.store(0, std::memory_order_relaxed);
+        throw;
+      }
+    }
+    wake_->Notify();
+  }
+
+  void EnqueueDetach(std::shared_ptr<GlassInstance> instance) {
+    std::lock_guard<std::mutex> lock(queueMutex_);
+    pendingDetach_.push_back(std::move(instance));
+    wake_->Notify();
+  }
+
+ private:
+  struct SharedGpu {
+    bool initialized = false;
+    bool captureAllowed = false;
+    bool captureUnsupportedPermanent = false;
+    HRESULT initError = S_OK;
+    int virtualLeft = 0, virtualTop = 0, virtualWidth = 1, virtualHeight = 1;
+    ComPtr<IDXGIFactory1> factory;
+    ComPtr<IDXGIFactory2> factory2;
+    ComPtr<IDXGIAdapter> adapter;
+    std::shared_ptr<GlassCaptureRegistry::Graphics> graphics;
+    ComPtr<IDCompositionDevice> composition;
+    ComPtr<ID3D11VertexShader> vertexShader;
+    ComPtr<ID3D11PixelShader> liquidShader, frostedShader, studioShader, contentShader;
+    ComPtr<ID3D11BlendState> overlayBlend;
+    ComPtr<ID3D11Buffer> constantBuffer;
+    ComPtr<ID3D11SamplerState> sampler;
+    ComPtr<ID3D11RasterizerState> rasterizer;
+
+    ComPtr<IDXGIFactory1> presentationFactory;
+    ComPtr<IDXGIOutput> presentationOutput;
+    lume_glass::DisplayTimingRefresh displayTiming;
+    double refreshMs = 1000.0 / 60.0;
+    int64_t vblankQpc = 0;
+    std::chrono::steady_clock::time_point vblankAt{std::chrono::steady_clock::now()};
+    LARGE_INTEGER qpcFrequency{};
+    bool shcoreChecked = false;
+    HMODULE shcoreModule = nullptr;
+    GetDpiForMonitorFn getDpiForMonitor = nullptr;
+
+    UINT EffectiveDpi(HWND owner) {
+      if (!shcoreChecked) {
+        shcoreChecked = true;
+        shcoreModule = LoadLibraryExW(L"shcore.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        if (shcoreModule) {
+          const auto proc = GetProcAddress(shcoreModule, "GetDpiForMonitor");
+          static_assert(sizeof(getDpiForMonitor) == sizeof(proc));
+          std::memcpy(&getDpiForMonitor, &proc, sizeof(getDpiForMonitor));
+        }
+      }
+      return EffectiveOwnerDpi(owner, getDpiForMonitor);
+    }
+
+    void Reset() {
+      if (shcoreModule) {
+        FreeLibrary(shcoreModule);
+        shcoreModule = nullptr;
+      }
+      getDpiForMonitor = nullptr;
+      shcoreChecked = false;
+      GlobalBackdrop().ResetGpu();
+      presentationOutput.Reset();
+      presentationFactory.Reset();
+      constantBuffer.Reset();
+      sampler.Reset();
+      rasterizer.Reset();
+      overlayBlend.Reset();
+      contentShader.Reset();
+      studioShader.Reset();
+      frostedShader.Reset();
+      liquidShader.Reset();
+      vertexShader.Reset();
+      composition.Reset();
+      if (graphics) {
+        g_glassCaptureRegistry.ReleaseGraphics();
+        graphics.reset();
+      }
+      adapter.Reset();
+      factory2.Reset();
+      factory.Reset();
+      initialized = false;
+      captureAllowed = false;
+      captureUnsupportedPermanent = false;
+      initError = S_OK;
+      vblankQpc = 0;
+      g_sharedBackdropPixels.store(0, std::memory_order_relaxed);
+    }
+
+    bool EnsureInitialized() {
+      const int vl = GetSystemMetrics(SM_XVIRTUALSCREEN);
+      const int vt = GetSystemMetrics(SM_YVIRTUALSCREEN);
+      const int vw = (std::max)(1, GetSystemMetrics(SM_CXVIRTUALSCREEN));
+      const int vh = (std::max)(1, GetSystemMetrics(SM_CYVIRTUALSCREEN));
+      if (initialized) {
+        if (FAILED(graphics->device->GetDeviceRemovedReason()) ||
+            vl != virtualLeft || vt != virtualTop || vw != virtualWidth || vh != virtualHeight) {
+          Reset();
+        } else {
+          return true;
+        }
+      }
+      if (captureUnsupportedPermanent) return false;
+      virtualLeft = vl;
+      virtualTop = vt;
+      virtualWidth = vw;
+      virtualHeight = vh;
+      QueryPerformanceFrequency(&qpcFrequency);
+      LogNative("InitializeAndRun");
+      try {
+        lume_glass::ResetMaterialCaptureAccess();
+        lume_glass::RequireMaterialCaptureAccess(true);
+        lume_glass::RequireCaptureBorderControl([] {
+          return winrt::Windows::Foundation::Metadata::ApiInformation::IsPropertyPresent(
+              L"Windows.Graphics.Capture.GraphicsCaptureSession", L"IsBorderRequired");
+        }, [] { return static_cast<HRESULT>(winrt::to_hresult()); });
+      } catch (const lume_glass::CaptureCompatibilityFailure& error) {
+        LogNative("CaptureBorderControlUnavailable", error.error);
+        initError = error.error;
+        if (lume_glass::PersistentCaptureFailureDetails(error.error)) {
+          lume::platform::windows::material_diagnostics::Write(
+              "CaptureUnavailable", error.error,
+              lume_glass::PersistentCaptureFailureDetails(error.error));
+          captureUnsupportedPermanent = true;
+        }
+        return false;
+      }
+      try {
+        if (!winrt::Windows::Graphics::Capture::GraphicsCaptureSession::IsSupported()) {
+          LogNative("SceneInitialize", E_FAIL);
+          initError = E_FAIL;
+          return false;
+        }
+      } catch (const winrt::hresult_error& error) {
+        lume_glass::StopOnPersistentCaptureFailure(error.code());
+        LogNative("SceneInit", error.code());
+        initError = error.code();
+        if (lume_glass::PersistentCaptureFailureDetails(error.code())) {
+          lume::platform::windows::material_diagnostics::Write(
+              "CaptureUnavailable", error.code(),
+              lume_glass::PersistentCaptureFailureDetails(error.code()));
+          captureUnsupportedPermanent = true;
+        }
+        return false;
+      }
+
+      HRESULT hr = CreateDXGIFactory1(IID_PPV_ARGS(factory.GetAddressOf()));
+      if (FAILED(hr)) { LogNative("CreateDXGIFactory1", hr); initError = hr; Reset(); return false; }
+      hr = factory->EnumAdapters(0, adapter.GetAddressOf());
+      if (FAILED(hr)) { LogNative("EnumAdapters", hr); initError = hr; Reset(); return false; }
+      LogNative("FactoryAndAdapter");
+      DXGI_ADAPTER_DESC adapterDescription{};
+      if (SUCCEEDED(adapter->GetDesc(&adapterDescription))) {
+        char details[128]{};
+        std::snprintf(details, sizeof(details), "vendor=0x%04x device=0x%04x luid=%08lx:%08lx",
+            adapterDescription.VendorId, adapterDescription.DeviceId,
+            static_cast<unsigned long>(adapterDescription.AdapterLuid.HighPart),
+            adapterDescription.AdapterLuid.LowPart);
+        lume::platform::windows::material_diagnostics::Write("GraphicsAdapter", S_OK, details);
+      }
+      try {
+        graphics = g_glassCaptureRegistry.AcquireGraphics(adapter.Get());
+      } catch (const winrt::hresult_error& error) {
+        LogNative("D3D11CreateDevice", error.code());
+        initError = error.code();
+        Reset();
+        return false;
+      }
+      LogNative("D3D11CreateDevice");
+      ComPtr<IDXGIDevice> dxgiDevice;
+      hr = graphics->device.As(&dxgiDevice);
+      if (SUCCEEDED(hr)) hr = factory.As(&factory2);
+      if (FAILED(hr)) { LogNative("QueryDCompInterfaces", hr); initError = hr; Reset(); return false; }
+      hr = DCompositionCreateDevice(dxgiDevice.Get(), IID_PPV_ARGS(composition.GetAddressOf()));
+      if (FAILED(hr)) { LogNative("DCompInit", hr); initError = hr; Reset(); return false; }
+      LogNative("DCompInit");
+
+      namespace shaders = lume_material_bytecode;
+      auto* device = graphics->device.Get();
+      if (FAILED(graphics->VertexProgram(shaders::vertex, vertexShader.GetAddressOf())) ||
+          FAILED(graphics->PixelProgram(graphics->Liquid, shaders::liquid, liquidShader.GetAddressOf())) ||
+          FAILED(graphics->PixelProgram(graphics->Frosted, shaders::frosted, frostedShader.GetAddressOf())) ||
+          FAILED(graphics->PixelProgram(graphics->Studio, shaders::liquidStudio, studioShader.GetAddressOf())) ||
+          FAILED(graphics->PixelProgram(graphics->Content, shaders::contentBlit, contentShader.GetAddressOf()))) {
+        LogNative("ShaderInit", E_FAIL);
+        initError = E_FAIL;
+        Reset();
+        return false;
+      }
+      D3D11_BLEND_DESC blendDesc{};
+      auto& b = blendDesc.RenderTarget[0];
+      b.BlendEnable = TRUE;
+      b.SrcBlend = b.SrcBlendAlpha = D3D11_BLEND_ONE;
+      b.DestBlend = b.DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA;
+      b.BlendOp = b.BlendOpAlpha = D3D11_BLEND_OP_ADD;
+      b.RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+      if (FAILED(device->CreateBlendState(&blendDesc, overlayBlend.GetAddressOf()))) {
+        LogNative("ShaderInit", E_FAIL);
+        initError = E_FAIL;
+        Reset();
+        return false;
+      }
+      LogNative("ShaderInit");
+
+      D3D11_BUFFER_DESC constantDesc{};
+      constantDesc.ByteWidth = sizeof(GlassConstants);
+      constantDesc.Usage = D3D11_USAGE_DYNAMIC;
+      constantDesc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+      constantDesc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+      D3D11_SAMPLER_DESC samplerDesc{};
+      samplerDesc.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+      samplerDesc.AddressU = samplerDesc.AddressV = samplerDesc.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+      samplerDesc.MaxLOD = D3D11_FLOAT32_MAX;
+      D3D11_RASTERIZER_DESC rasterDesc{};
+      rasterDesc.FillMode = D3D11_FILL_SOLID;
+      rasterDesc.CullMode = D3D11_CULL_NONE;
+      rasterDesc.ScissorEnable = TRUE;
+      rasterDesc.DepthClipEnable = TRUE;
+      if (FAILED(device->CreateBuffer(&constantDesc, nullptr, constantBuffer.GetAddressOf())) ||
+          FAILED(device->CreateSamplerState(&samplerDesc, sampler.GetAddressOf())) ||
+          FAILED(device->CreateRasterizerState(&rasterDesc, rasterizer.GetAddressOf()))) {
+        LogNative("PipelineResources", E_FAIL);
+        initError = E_FAIL;
+        Reset();
+        return false;
+      }
+      LogNative("ResourceInit");
+      presentationFactory = factory;
+      initialized = true;
+      captureAllowed = true;
+      initError = S_OK;
+      return true;
+    }
+
+    void UpdateDisplayTiming(HWND referenceWindow, uint64_t displayGeneration) {
+      if (!referenceWindow || !IsWindow(referenceWindow)) return;
+      const HMONITOR monitor = MonitorFromWindow(referenceWindow, MONITOR_DEFAULTTONEAREST);
+      const auto monitorKey = reinterpret_cast<std::uintptr_t>(monitor);
+      const auto timingNow = GetTickCount64();
+      if (!displayTiming.Due(monitorKey, displayGeneration, timingNow)) return;
+      const bool rebind = !presentationOutput || displayTiming.NeedsRebind(
+          monitorKey, displayGeneration, presentationFactory && presentationFactory->IsCurrent());
+      HRESULT result = S_OK;
+      if (rebind) {
+        vblankQpc = 0;
+        result = ResolvePresentationOutput(monitor, presentationFactory, presentationOutput);
+      }
+      DXGI_OUTPUT_DESC description{};
+      if (SUCCEEDED(result))
+        result = presentationOutput ? presentationOutput->GetDesc(&description) : DXGI_ERROR_NOT_FOUND;
+      if (SUCCEEDED(result) && (!description.AttachedToDesktop || description.Monitor != monitor))
+        result = DXGI_ERROR_NOT_FOUND;
+      if (SUCCEEDED(result)) {
+        DEVMODEW mode{};
+        mode.dmSize = sizeof(mode);
+        const double period = EnumDisplaySettingsW(description.DeviceName, ENUM_CURRENT_SETTINGS, &mode) &&
+            mode.dmDisplayFrequency > 1 ? 1000.0 / mode.dmDisplayFrequency : 1000.0 / 60.0;
+        const bool changed = std::abs(period - refreshMs) > .0001;
+        if (changed) { refreshMs = period; vblankQpc = 0; }
+        if (rebind || changed) {
+          char detail[128]{};
+          std::snprintf(detail, sizeof(detail), "generation=%llu refreshHz=%.2f rebind=%u",
+              static_cast<unsigned long long>(displayGeneration), 1000.0 / refreshMs, rebind ? 1u : 0u);
+          lume::platform::windows::material_diagnostics::Write("DisplayTimingReady", S_OK, detail);
+        }
+      } else {
+        presentationOutput.Reset();
+        presentationFactory.Reset();
+        vblankQpc = 0;
+        LogNative("DisplayTimingResolve", result);
+      }
+      displayTiming.Checked(monitorKey, displayGeneration, timingNow, SUCCEEDED(result));
+    }
+  };
+
+  void DrainQueues(std::vector<std::shared_ptr<GlassInstance>>& active) {
+    std::vector<std::shared_ptr<GlassInstance>> toAttach;
+    std::vector<std::shared_ptr<GlassInstance>> toDetach;
+    {
+      std::lock_guard<std::mutex> lock(queueMutex_);
+      toAttach.swap(pendingAttach_);
+      toDetach.swap(pendingDetach_);
+    }
+    for (auto& g : toAttach) {
+      if (!g->stop) {
+        g->hiddenWarmupUntil = GetTickCount64() + 2000;
+        active.push_back(std::move(g));
+      }
+    }
+    for (auto& g : toDetach) {
+      RetireInstanceSurface(g.get());
+      active.erase(std::remove(active.begin(), active.end(), g), active.end());
+    }
+  }
+
+  void StepDwmPopup(GlassInstance* glass) {
+    glass->usingDwmPopup = true;
+    const bool suppressed = GetPropW(glass->owner, lume::window_ids::LayerSuppressedProp) != nullptr;
+    const bool occluded = GetPropW(glass->owner, lume::window_ids::ContentOccludedProp) != nullptr;
+    const bool ownerVisible = IsWindowVisible(glass->owner) && !IsIconic(glass->owner) && !suppressed;
+    if (glass->phase == GlassInstance::Phase::Dormant) {
+      if (!ownerVisible || occluded) return;
+      glass->phase = GlassInstance::Phase::Active;
+    }
+    if (ownerVisible) {
+      glass->wasVisible = true;
+      glass->phase = GlassInstance::Phase::Active;
+    }
+    if (suppressed || (glass->wasVisible && !ownerVisible) || occluded) {
+      if (glass->dwmPopup || glass->frameReady || glass->initialized || glass->wasVisible) {
+        RetireInstanceSurface(glass);
+        glass->phase = GlassInstance::Phase::Dormant;
+        NotifyStatus(glass);
+      }
+      return;
+    }
+
+    RefreshLiveLens(glass);
+    const RECT bounds{glass->lensX.load(), glass->lensY.load(),
+                      glass->lensX.load() + glass->lensWidth.load(),
+                      glass->lensY.load() + glass->lensHeight.load()};
+    if (!glass->dwmPopup) {
+      glass->dwmPopup = std::make_unique<lume_glass::DwmPopupSurface>();
+      if (!glass->dwmPopup->EnsureCreated(MaterialModule(), glass->owner, bounds,
+                                          glass->lightForeground.load(), glass, DwmPopupWindowProc)) {
+        glass->dwmPopup.reset();
+        glass->lastError = E_FAIL;
+        SignalInitialization(glass, false);
+        glass->phase = GlassInstance::Phase::Cooldown;
+        glass->cooldownUntil = GetTickCount64() + 2000;
+        return;
+      }
+      glass->surface = glass->dwmPopup->Window();
+      SignalInitialization(glass, true);
+    }
+
+    const unsigned rev = glass->revision.load();
+    if (glass->presentedFrames >= 2 && rev == glass->renderedRevision &&
+        glass->phase == GlassInstance::Phase::Active && !ownerVisible) {
+      return;
+    }
+    const HWND anchor = SurfaceInsertAfter(glass->owner, glass->surface);
+    glass->dwmPopup->Update(glass->owner, bounds, glass->cornerRadius.load(),
+                            glass->lightForeground.load(), ownerVisible, anchor);
+    glass->renderedRevision = rev;
+    ++glass->presentedFrames;
+    ++glass->frames;
+    glass->frameReady = true;
+    glass->phase = GlassInstance::Phase::Active;
+    NotifyStatus(glass);
+  }
+
+  void ThreadMain() {
+    MaterialApartment apartment;
+    SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    lume_glass::WindowEvents windowEvents(wake_);
+    SharedGpu gpu;
+    std::vector<std::shared_ptr<GlassInstance>> active;
+    const bool frameTiming = GetEnvironmentVariableA("LUME_GLASS_TIMING", nullptr, 0) > 0;
+    ULONGLONG gpuRetryAt = 0;
+
+    for (;;) {
+      DrainQueues(active);
+
+      if (active.empty()) {
+        for (auto& g : active) RetireInstanceSurface(g.get());
+        gpu.Reset();
+        bool shouldExit = false;
+        {
+          std::lock_guard<std::mutex> lock(queueMutex_);
+          if (pendingAttach_.empty() && pendingDetach_.empty()) {
+            running_ = false;
+            g_renderThreads.store(0, std::memory_order_relaxed);
+            shouldExit = true;
+          }
+        }
+        if (shouldExit) break;
+        continue;
+      }
+
+      MSG msg{};
+      while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+      }
+
+      bool needD3D = false;
+      bool anyAnimating = false;
+      bool anyNeedGpuCommit = false;
+      HWND timingReferenceOwner = nullptr;
+      uint64_t maxDisplayGen = g_globalDisplayGeneration.load();
+
+      for (const auto& sp : active) {
+        GlassInstance* g = sp.get();
+        if (g->stop || !IsWindow(g->owner)) {
+          g->stop = true;
+          RetireInstanceSurface(g);
+          continue;
+        }
+        if (WantsDwmPopup(g)) {
+          StepDwmPopup(g);
+          continue;
+        }
+        g->usingDwmPopup = false;
+        needD3D = true;
+        maxDisplayGen = (std::max)(maxDisplayGen, g->displayGeneration.load());
+        if (!timingReferenceOwner && IsWindowVisible(g->owner)) timingReferenceOwner = g->owner;
+      }
+      if (!timingReferenceOwner) {
+        for (const auto& sp : active) {
+          if (!sp->stop && !WantsDwmPopup(sp.get()) && IsWindow(sp->owner)) {
+            timingReferenceOwner = sp->owner;
+            break;
+          }
+        }
+      }
+
+      if (needD3D) {
+        const ULONGLONG now = GetTickCount64();
+        if (!gpu.initialized && now >= gpuRetryAt) {
+          if (!gpu.EnsureInitialized()) {
+            gpuRetryAt = now + 2000;
+            for (const auto& sp : active) {
+              GlassInstance* g = sp.get();
+              if (g->stop || WantsDwmPopup(g)) continue;
+              g->lastError = gpu.initError;
+              SignalInitialization(g, false);
+              RetireInstanceSurface(g);
+            }
+          }
+        }
+
+        if (gpu.initialized) {
+          const HRESULT deviceState = gpu.graphics->device->GetDeviceRemovedReason();
+          if (FAILED(deviceState)) {
+            for (const auto& sp : active) {
+              if (!WantsDwmPopup(sp.get())) {
+                sp->lastError = deviceState;
+                sp->failed = true;
+                RetireInstanceSurface(sp.get());
+                NotifyStatus(sp.get());
+              }
+            }
+            gpu.Reset();
+            gpuRetryAt = GetTickCount64() + 2000;
+          }
+        }
+
+        if (gpu.initialized) {
+          if (timingReferenceOwner) gpu.UpdateDisplayTiming(timingReferenceOwner, maxDisplayGen);
+
+          const RECT desktopBounds{gpu.virtualLeft, gpu.virtualTop,
+                                   gpu.virtualLeft + gpu.virtualWidth,
+                                   gpu.virtualTop + gpu.virtualHeight};
+
+          struct PendingHandoff {
+            GlassInstance* glass;
+            RECT feedBounds;
+            ID3D11ShaderResourceView* feedView;
+            RECT nextCanvas;
+          };
+          std::vector<PendingHandoff> handoffs;
+
+          for (const auto& sp : active) {
+            GlassInstance* glass = sp.get();
+            if (glass->stop || WantsDwmPopup(glass)) continue;
+
+            lume_glass::RequireMaterialCaptureAccess();
+            ++glass->sceneChecks;
+
+            const bool suppressed = GetPropW(glass->owner, lume::window_ids::LayerSuppressedProp) != nullptr;
+            const bool occluded = GetPropW(glass->owner, lume::window_ids::ContentOccludedProp) != nullptr;
+            const bool ownerVisible = IsWindowVisible(glass->owner) && !IsIconic(glass->owner) && !suppressed;
+            if (glass->phase == GlassInstance::Phase::Dormant) {
+              if (!ownerVisible || occluded) {
+                glass->interactionTime = std::chrono::steady_clock::now();
+                continue;
+              }
+              glass->phase = GlassInstance::Phase::Active;
+            }
+            if (ownerVisible) {
+              glass->wasVisible = true;
+              glass->phase = GlassInstance::Phase::Active;
+            }
+
+            if (suppressed || (glass->wasVisible && !ownerVisible)) {
+              if (glass->activeCanvas || glass->frameReady || glass->initialized || glass->wasVisible) {
+                RetireInstanceSurface(glass);
+                glass->phase = GlassInstance::Phase::Dormant;
+                NotifyStatus(glass);
+              }
+              continue;
+            }
+            if (occluded) {
+              glass->interactionTime = std::chrono::steady_clock::now();
+              continue;
+            }
+
+            if (!ownerVisible && glass->presentedFrames >= 2 &&
+                (glass->frameReady || GetTickCount64() >= glass->hiddenWarmupUntil) &&
+                glass->revision.load() == glass->renderedRevision) {
+              glass->interactionTime = std::chrono::steady_clock::now();
+              continue;
+            }
+
+            // Timeline evaluation.
+            glass->timelineActive = false;
+            {
+              std::lock_guard<std::mutex> lock(glass->contentMutex);
+              if (!glass->timeline.empty() && glass->timelineStep > 0) {
+                LARGE_INTEGER nowQpc{};
+                QueryPerformanceCounter(&nowQpc);
+                const double ticksPerMs = static_cast<double>(gpu.qpcFrequency.QuadPart) / 1000.0;
+                double display = static_cast<double>(nowQpc.QuadPart);
+                if (gpu.vblankQpc) {
+                  const double period = gpu.refreshMs * ticksPerMs;
+                  const double since = display - static_cast<double>(gpu.vblankQpc);
+                  display = static_cast<double>(gpu.vblankQpc) + period * (std::max)(1.0, std::ceil(since / period));
+                }
+                const double t = (display - static_cast<double>(glass->timelineStart)) / ticksPerMs / glass->timelineStep;
+                const size_t last = glass->timeline.size() - 1;
+                const double clamped = (std::max)(0.0, (std::min)(static_cast<double>(last), t));
+                const size_t index = static_cast<size_t>(clamped);
+                const auto& a = glass->timeline[index];
+                const auto& b = glass->timeline[(std::min)(last, index + 1)];
+                const float f = static_cast<float>(clamped - static_cast<double>(index));
+                const auto mix = [f](float x, float y) { return x + (y - x) * f; };
+                glass->lensOverride = true;
+                glass->lensRect[0] = mix(a.lensX, b.lensX);
+                glass->lensRect[1] = mix(a.lensY, b.lensY);
+                glass->lensRect[2] = mix(a.lensWidth, b.lensWidth);
+                glass->lensRect[3] = mix(a.lensHeight, b.lensHeight);
+                glass->contentRect[0] = mix(a.contentX, b.contentX);
+                glass->contentRect[1] = mix(a.contentY, b.contentY);
+                glass->contentRect[2] = mix(a.contentWidth, b.contentWidth);
+                glass->contentRect[3] = mix(a.contentHeight, b.contentHeight);
+                glass->opacity = mix(a.opacity, b.opacity);
+                glass->contentOpacity = mix(a.contentOpacity, b.contentOpacity);
+                glass->cornerRadius = mix(a.cornerRadius, b.cornerRadius);
+                if (glass->islandShapeTimeline.size() == glass->timeline.size()) {
+                  glass->islandShape = mix(glass->islandShapeTimeline[index],
+                                           glass->islandShapeTimeline[(std::min)(last, index + 1)]);
+                }
+                {
+                  std::lock_guard<std::mutex> panelsLock(glass->discsMutex);
+                  glass->panels.clear();
+                  for (uint32_t i = 0; i < a.panelCount && i < b.panelCount; ++i) {
+                    const auto& p = a.panels[i];
+                    const auto& q = b.panels[i];
+                    glass->panels.push_back({mix(p.x, q.x), mix(p.y, q.y), mix(p.width, q.width),
+                        mix(p.height, q.height), p.radius < 0 ? p.radius : mix(p.radius, q.radius)});
+                  }
+                }
+                glass->timelineActive = t <= static_cast<double>(last) + 1.0 / glass->timelineStep * gpu.refreshMs + 1;
+              }
+            }
+            if (glass->timelineActive) {
+              glass->motionUntil = GetTickCount64() + 120;
+              glass->interactionDirty = true;
+            }
+
+            glass->effectiveDpi.store(gpu.EffectiveDpi(glass->owner), std::memory_order_relaxed);
+            RefreshLiveLens(glass);
+            int surfaceExtent = SurfaceExtent(glass);
+            const auto bufferSize = [&surfaceExtent](int lens, int canvas = 0) {
+              return (((std::max)(lens + 2 * surfaceExtent, canvas) + 63) / 64) * 64;
+            };
+            const RECT dockStage = DockFrostedStage(glass);
+            const bool dockFixed = !IsRectEmpty(&dockStage);
+
+            if (!glass->activeCanvas) {
+              glass->surfaceCanvas = SurfaceCanvasBounds(glass, desktopBounds, dockStage);
+              glass->keepCanvasOrigin = dockFixed;
+              glass->bufferWidth = dockFixed
+                  ? bufferSize(0, glass->surfaceCanvas.right - glass->surfaceCanvas.left)
+                  : bufferSize(glass->lensWidth);
+              glass->bufferHeight = dockFixed
+                  ? bufferSize(0, glass->surfaceCanvas.bottom - glass->surfaceCanvas.top)
+                  : bufferSize(glass->lensHeight);
+              glass->activeCanvas = std::make_unique<GlassCanvas>();
+              const HRESULT hr = glass->activeCanvas->Initialize(
+                  glass, glass->surfaceCanvas, gpu.factory2.Get(), gpu.graphics->device.Get(),
+                  gpu.composition.Get(), glass->bufferWidth, glass->bufferHeight);
+              if (FAILED(hr)) {
+                glass->lastError = hr;
+                SignalInitialization(glass, false);
+                RetireInstanceSurface(glass);
+                continue;
+              }
+              glass->activeCanvas->Register(glass->owner);
+              glass->surface = glass->activeCanvas->window;
+              anyNeedGpuCommit = true;
+              SignalInitialization(glass, true);
+              glass->hiddenWarmupUntil = GetTickCount64() + 2000;
+            }
+
+            const int stageWidth = glass->stageWidth.load(std::memory_order_relaxed);
+            const float innerRadius = glass->innerRadius.load(std::memory_order_relaxed);
+            const RECT currentRegion = {
+                glass->lensX - gpu.virtualLeft - surfaceExtent,
+                glass->lensY - gpu.virtualTop - surfaceExtent,
+                glass->lensX + glass->lensWidth - gpu.virtualLeft + surfaceExtent,
+                glass->lensY + glass->lensHeight - gpu.virtualTop + surfaceExtent};
+            const bool translated = !IsRectEmpty(&glass->previousScreenRegion) &&
+                (currentRegion.left != glass->previousScreenRegion.left ||
+                 currentRegion.top != glass->previousScreenRegion.top);
+            glass->keepMovedLensOrigin = stageWidth == 0 && innerRadius <= 0 &&
+                (glass->keepMovedLensOrigin || translated);
+            glass->keepCanvasOrigin = dockFixed || glass->keepMovedLensOrigin;
+            const RECT nextCanvas = SurfaceCanvasBounds(
+                glass, desktopBounds, dockStage,
+                glass->keepCanvasOrigin ? &glass->surfaceCanvas : nullptr);
+            const int canvasWidth = glass->keepCanvasOrigin ? nextCanvas.right - nextCanvas.left : 0;
+            const int canvasHeight = glass->keepCanvasOrigin ? nextCanvas.bottom - nextCanvas.top : 0;
+            const bool boundsChanged = !EqualRect(&glass->surfaceCanvas, &nextCanvas);
+            const bool replacingCanvas = glass->keepCanvasOrigin &&
+                (boundsChanged || !glass->activeCanvas->fixedOrigin) &&
+                IsWindowVisible(glass->activeCanvas->window);
+
+            GlassCanvas* frameCanvas = glass->activeCanvas.get();
+            if (replacingCanvas) {
+              if (!glass->standbyCanvas) {
+                glass->standbyCanvas = std::make_unique<GlassCanvas>();
+                const HRESULT hr = glass->standbyCanvas->Initialize(
+                    glass, nextCanvas, gpu.factory2.Get(), gpu.graphics->device.Get(), gpu.composition.Get(),
+                    bufferSize(dockFixed ? 0 : glass->lensWidth.load(), canvasWidth),
+                    bufferSize(dockFixed ? 0 : glass->lensHeight.load(), canvasHeight));
+                if (FAILED(hr)) {
+                  glass->lastError = hr;
+                  RetireInstanceSurface(glass);
+                  continue;
+                }
+              } else if (!glass->standbyCanvas->Place(nextCanvas)) {
+                glass->lastError = E_FAIL;
+                RetireInstanceSurface(glass);
+                continue;
+              }
+              frameCanvas = glass->standbyCanvas.get();
+            } else if (boundsChanged) {
+              if (!glass->activeCanvas->Place(nextCanvas)) {
+                glass->lastError = E_FAIL;
+                RetireInstanceSurface(glass);
+                continue;
+              }
+              glass->surfaceCanvas = nextCanvas;
+            }
+            frameCanvas->SetClickThrough(HasWideSurface(glass));
+
+            const auto lensRead = std::chrono::steady_clock::now();
+            const auto interactionNow = std::chrono::steady_clock::now();
+            lume_glass::InteractionInput input;
+            {
+              std::lock_guard<std::mutex> lock(glass->interactionMutex);
+              input = glass->interactionInput;
+            }
+            if (glass->frosted) input = {};
+            const int nextInteractionX = glass->lensX, nextInteractionY = glass->lensY;
+            glass->interactionDirty |= glass->interaction.Step(
+                input, std::chrono::duration<float>(interactionNow - glass->interactionTime).count(),
+                static_cast<float>(nextInteractionX - glass->interactionX),
+                static_cast<float>(nextInteractionY - glass->interactionY),
+                glass->effectiveDpi.load(std::memory_order_relaxed) / 96.f);
+            glass->interactionTime = interactionNow;
+            glass->interactionX = nextInteractionX;
+            glass->interactionY = nextInteractionY;
+            glass->interactionPressure = glass->interaction.pressure.value;
+            glass->interactionMotion = std::hypot(glass->interaction.motionX.value, glass->interaction.motionY.value);
+
+            RECT localRegion = currentRegion;
+            OffsetRect(&localRegion, gpu.virtualLeft - nextCanvas.left, gpu.virtualTop - nextCanvas.top);
+            const bool geometryChanged = !EqualRect(&localRegion, &glass->previousRegion) ||
+                innerRadius != glass->previousInnerRadius;
+            if (!EqualRect(&currentRegion, &glass->previousScreenRegion) || geometryChanged)
+              glass->motionUntil = GetTickCount64() + 120;
+            glass->previousScreenRegion = currentRegion;
+
+            const bool plain = innerRadius <= 0;
+            RECT regionTarget = localRegion;
+            bool publish = false;
+            if (replacingCanvas) {
+              publish = true;
+            } else if (!plain) {
+              publish = geometryChanged;
+            } else if (geometryChanged && glass->presentedFrames > 0 && !IsRectEmpty(&glass->publishedRegion)) {
+              RECT grown{};
+              UnionRect(&grown, &glass->publishedRegion, &localRegion);
+              if (!EqualRect(&grown, &glass->publishedRegion)) {
+                InflateRect(&grown, (localRegion.right - localRegion.left) / 8,
+                            (localRegion.bottom - localRegion.top) / 8);
+                regionTarget = grown;
+                publish = true;
+              }
+            } else if (geometryChanged) {
+              publish = true;
+            } else if (!glass->regionExact && GetTickCount64() >= glass->motionUntil) {
+              publish = true;
+            }
+            if (publish) {
+              HRGN region = CreateRectRgn(regionTarget.left, regionTarget.top, regionTarget.right, regionTarget.bottom);
+              if (!plain) {
+                DeleteObject(region);
+                const float ownerDpi = glass->effectiveDpi.load(std::memory_order_relaxed) / 96.0f;
+                const int l = glass->lensX - glass->surfaceCanvas.left;
+                const int t = glass->lensY - glass->surfaceCanvas.top;
+                const int w = glass->lensWidth, h = glass->lensHeight;
+                const int edge = static_cast<int>(std::lround(8 * ownerDpi));
+                const int hole = static_cast<int>(std::lround(innerRadius * ownerDpi));
+                region = lume::platform::windows::CreateAnnularRegion(
+                    {l + edge, t + edge, l + w - edge, t + h - edge},
+                    {l + w / 2 - hole, t + h / 2 - hole, l + w / 2 + hole, t + h / 2 + hole});
+              }
+              if (!lume::platform::windows::PublishRegion(frameCanvas->window, region)) {
+                glass->lastError = E_FAIL;
+                glass->frameReady = false;
+                RetireInstanceSurface(glass);
+                continue;
+              }
+              glass->publishedRegion = regionTarget;
+              glass->regionExact = EqualRect(&regionTarget, &localRegion) != FALSE;
+            }
+            if (geometryChanged) {
+              glass->previousRegion = localRegion;
+              glass->previousInnerRadius = innerRadius;
+            }
+
+            std::unique_lock<lume::material::ContextMutex> contextLock(gpu.graphics->contextMutex, std::defer_lock);
+            lume::material::LockDispatching(contextLock, lume::window_ids::GlassRestackMessage);
+            auto* device = gpu.graphics->device.Get();
+            auto* context = gpu.graphics->context.Get();
+            struct ClearBindingsOnExit {
+              ID3D11DeviceContext* ctx;
+              std::unique_lock<lume::material::ContextMutex>& lk;
+              ~ClearBindingsOnExit() { if (lk.owns_lock()) ctx->ClearState(); }
+            } clearBindings{context, contextLock};
+
+            const bool lensMoving = GetTickCount64() < glass->motionUntil;
+            const auto nextSize = [&](int lens, int current, int limit, int canvas) {
+              const int exact = bufferSize(lens, canvas);
+              if (exact > current) {
+                return lensMoving
+                    ? (std::min)((std::max)(exact, bufferSize(lens + lens / 4)), bufferSize(limit))
+                    : exact;
+              }
+              return lensMoving ? current : exact;
+            };
+            const int stageHeight = glass->stageHeight.load(std::memory_order_relaxed);
+            const int nextWidth = dockFixed ? bufferSize(0, canvasWidth) : stageWidth
+                ? (std::max)(glass->bufferWidth, bufferSize(stageWidth + stageWidth / 5))
+                : nextSize(glass->lensWidth, glass->bufferWidth, gpu.virtualWidth, canvasWidth);
+            const int nextHeight = dockFixed ? bufferSize(0, canvasHeight) : stageWidth
+                ? (std::max)(glass->bufferHeight, bufferSize(stageHeight + stageHeight / 5))
+                : nextSize(glass->lensHeight, glass->bufferHeight, gpu.virtualHeight, canvasHeight);
+            const bool resized = nextWidth != frameCanvas->width || nextHeight != frameCanvas->height;
+            if (resized) context->OMSetRenderTargets(0, nullptr, nullptr);
+            const HRESULT buffers = frameCanvas->PrepareBuffers(device, nextWidth, nextHeight);
+            if (FAILED(buffers)) {
+              glass->lastError = buffers;
+              RetireInstanceSurface(glass);
+              continue;
+            }
+            glass->bufferWidth = nextWidth;
+            glass->bufferHeight = nextHeight;
+            if (resized && !replacingCanvas) glass->presentedFrames = 0;
+            glass->surfacePixels = glass->bufferWidth * glass->bufferHeight;
+
+            glass->renderOrigin = {currentRegion.left, currentRegion.top};
+            if (glass->keepCanvasOrigin) {
+              glass->renderOrigin = {nextCanvas.left - gpu.virtualLeft, nextCanvas.top - gpu.virtualTop};
+            } else if (stageWidth) {
+              const POINT stage{glass->stageX.load(std::memory_order_relaxed) - gpu.virtualLeft -
+                                    (glass->bufferWidth - stageWidth) / 2,
+                                glass->stageY.load(std::memory_order_relaxed) - gpu.virtualTop -
+                                    (glass->bufferHeight - stageHeight) / 2};
+              if (currentRegion.left >= stage.x && currentRegion.top >= stage.y &&
+                  currentRegion.right <= stage.x + glass->bufferWidth &&
+                  currentRegion.bottom <= stage.y + glass->bufferHeight) {
+                glass->renderOrigin = stage;
+              }
+            }
+            const int renderLeft = gpu.virtualLeft + glass->renderOrigin.x;
+            const int renderTop = gpu.virtualTop + glass->renderOrigin.y;
+            ID3D11RenderTargetView* target = frameCanvas->renderTarget.Get();
+            D3D11_VIEWPORT viewport = {0, 0, static_cast<float>(glass->bufferWidth),
+                                       static_cast<float>(glass->bufferHeight), 0, 1};
+            const auto bindPipeline = [&] {
+              context->OMSetRenderTargets(1, &target, nullptr);
+              context->OMSetBlendState(nullptr, nullptr, 0xffffffff);
+              context->RSSetState(gpu.rasterizer.Get());
+              context->RSSetViewports(1, &viewport);
+              context->IASetInputLayout(nullptr);
+              context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+              context->VSSetShader(gpu.vertexShader.Get(), nullptr, 0);
+              context->PSSetShader(gpu.liquidShader.Get(), nullptr, 0);
+              context->VSSetConstantBuffers(0, 1, gpu.constantBuffer.GetAddressOf());
+              context->PSSetConstantBuffers(0, 1, gpu.constantBuffer.GetAddressOf());
+              context->PSSetSamplers(0, 1, gpu.sampler.GetAddressOf());
+            };
+
+            const float dpi = glass->effectiveDpi.load(std::memory_order_relaxed) / 96.0f;
+            const float materialZoom = (std::max)(1.0f, (std::min)(glass->lensWidth / (340.0f * dpi),
+                                                                   glass->lensHeight / (360.0f * dpi)));
+            const int captureMargin = (std::max)(static_cast<int>(std::ceil(32.0f * dpi * materialZoom)) + 1,
+                HasWideSurface(glass) ? surfaceExtent + 2 : 0);
+            RECT region = {glass->lensX.load() - captureMargin, glass->lensY.load() - captureMargin,
+                           glass->lensX.load() + glass->lensWidth.load() + captureMargin,
+                           glass->lensY.load() + glass->lensHeight.load() + captureMargin};
+            bool anchoredStage = false;
+            if (std::lock_guard<std::mutex> lock(glass->contentMutex); glass->lensOverride) {
+              if (glass->anchored && !IsRectEmpty(&glass->anchorStage)) {
+                RECT stage = glass->anchorStage;
+                InflateRect(&stage, captureMargin, captureMargin);
+                UnionRect(&region, &region, &stage);
+                anchoredStage = true;
+              }
+              if (!anchoredStage) {
+                RECT client{};
+                POINT origin{};
+                if (GetClientRect(glass->owner, &client) && ClientToScreen(glass->owner, &origin)) {
+                  const int w = client.right - client.left, h = client.bottom - client.top;
+                  const float zoom = (std::max)(1.0f, (std::min)(w / (340.0f * dpi), h / (360.0f * dpi)));
+                  const int margin = static_cast<int>(std::ceil(32.0f * dpi * zoom)) + 1;
+                  const RECT stage = {origin.x - w / 10 - margin, origin.y - h / 10 - margin,
+                                      origin.x + w + w / 10 + margin, origin.y + h + h / 10 + margin};
+                  UnionRect(&region, &region, &stage);
+                }
+              }
+            }
+            const RECT sampleBounds = OwnerMonitorBounds(glass->owner, desktopBounds);
+            RECT monitorRegion{};
+            OutputCapture output{};
+            bool sceneChanged = false;
+            bool scenePresentable = false;
+            uint64_t nextBackdropRevision = glass->renderedBackdropRevision;
+
+            if (IntersectRect(&monitorRegion, &region, &sampleBounds)) {
+              const HWND anchor = glass->sceneAnchor.load(std::memory_order_relaxed);
+              const HWND effectiveOwner = anchor && IsWindow(anchor) ? anchor : glass->owner;
+              const auto probe = lume_glass::SharedDesktopBackdrop::ProbeDesktopOnly(
+                  effectiveOwner, glass->surface, monitorRegion);
+              const bool preferShared = probe.desktopOnly &&
+                  glass->backdropPreference.load(std::memory_order_relaxed) != LumeMaterialBackdropPopupDwm;
+
+              if (preferShared) {
+                if (glass->scene) {
+                  glass->scene.reset();
+                  glass->instanceScenePixels = 0;
+                }
+                context->ClearState();
+                contextLock.unlock();
+                const auto sharedOut = GlobalBackdrop().AcquireForMonitor(
+                    gpu.graphics, wake_, sampleBounds, probe.desktopHost, probe.hasDesktopIcons);
+                lume::material::LockDispatching(contextLock, lume::window_ids::GlassRestackMessage);
+                output.desktopView = sharedOut.view;
+                output.bounds = sharedOut.bounds;
+                scenePresentable = sharedOut.ready;
+                nextBackdropRevision = sharedOut.revision;
+                sceneChanged = sharedOut.ready &&
+                    (sharedOut.revision != glass->renderedBackdropRevision || !glass->frameReady);
+                glass->sources = 1;
+                glass->readySources = sharedOut.ready ? 1 : 0;
+                glass->desktopIconSources = probe.hasDesktopIcons ? 1 : 0;
+                glass->desktopIconReady = (probe.hasDesktopIcons && sharedOut.ready) ? 1 : 0;
+                glass->scenePixels = sharedOut.pixels;
+                glass->instanceScenePixels = 0;
+                if (glass->sampleRequested.exchange(false) && sharedOut.texture) {
+                  D3D11_TEXTURE2D_DESC qDesc{};
+                  sharedOut.texture->GetDesc(&qDesc);
+                  const int monW = (std::max)(1L, sampleBounds.right - sampleBounds.left);
+                  const int monH = (std::max)(1L, sampleBounds.bottom - sampleBounds.top);
+                  const int sx = std::clamp(
+                      static_cast<int>((glass->lensX + glass->lensWidth / 2 - sampleBounds.left) *
+                                       static_cast<int>(qDesc.Width) / monW),
+                      0, static_cast<int>(qDesc.Width) - 1);
+                  const int sy = std::clamp(
+                      static_cast<int>((glass->lensY + glass->lensHeight / 2 - sampleBounds.top) *
+                                       static_cast<int>(qDesc.Height) / monH),
+                      0, static_cast<int>(qDesc.Height) - 1);
+                  glass->sampleColor = SampleTexturePixel(device, context, sharedOut.texture, sx, sy);
+                  ++glass->samples;
+                }
+              } else {
+                if (!glass->scene) {
+                  glass->scene = std::make_unique<GlassScene>();
+                  if (!glass->scene->Initialize(gpu.graphics, wake_, gpu.virtualLeft, gpu.virtualTop,
+                                                gpu.virtualWidth, gpu.virtualHeight)) {
+                    glass->scene.reset();
+                    glass->lastError = E_FAIL;
+                    RetireInstanceSurface(glass);
+                    continue;
+                  }
+                }
+                bindPipeline();
+                glass->scene->SetBackdropScale(
+                    glass->opticalProfile.load(std::memory_order_relaxed) == 4 ? 4 : 1);
+                sceneChanged = glass->scene->Render(effectiveOwner, glass->surface, monitorRegion,
+                                                    device, context, contextLock, bindPipeline);
+                output.desktopView = glass->scene->View();
+                output.bounds = glass->scene->PresentationBounds(monitorRegion);
+                scenePresentable = glass->scene->Presentable();
+                glass->scenePixels = glass->scene->Pixels();
+                glass->instanceScenePixels = glass->scenePixels.load();
+                glass->sources = glass->scene->sourceCount;
+                glass->readySources = glass->scene->readyCount;
+                glass->desktopIconSources = glass->scene->desktopIconSources;
+                glass->desktopIconReady = glass->scene->desktopIconReady;
+                glass->captureFrames = glass->scene->captureFrames;
+                glass->deferredScenes = glass->scene->deferredScenes;
+                if (glass->sampleRequested.exchange(false)) {
+                  glass->sampleColor = glass->scene->Sample(
+                      device, context, glass->lensX + glass->lensWidth / 2,
+                      glass->lensY + glass->lensHeight / 2);
+                  ++glass->samples;
+                }
+              }
+            }
+
+            if (replacingCanvas && !scenePresentable) {
+              context->ClearState();
+              contextLock.unlock();
+              continue;
+            }
+            if (!replacingCanvas && GetTickCount64() >= glass->motionUntil)
+              glass->standbyCanvas.reset();
+
+            const unsigned revision = glass->revision.load();
+            const bool isAnimating = glass->timelineActive || GetTickCount64() < glass->motionUntil ||
+                glass->presentedFrames < 2 || glass->interactionDirty;
+            if (isAnimating) anyAnimating = true;
+
+            if (!isAnimating && !sceneChanged && revision == glass->renderedRevision &&
+                !glass->outputSampleRequested.load()) {
+              context->ClearState();
+              contextLock.unlock();
+              continue;
+            }
+
+            // Wait for this swap-chain's latency object outside the shared context lock.
+            if (frameCanvas->latency) {
+              context->ClearState();
+              contextLock.unlock();
+              WaitForSingleObject(frameCanvas->latency.get(), 16);
+              lume::material::LockDispatching(contextLock, lume::window_ids::GlassRestackMessage);
+            }
+
+            bindPipeline();
+            const float transparent[4] = {};
+            context->ClearRenderTargetView(target, transparent);
+            context->PSSetShader(UsesStudioShader(glass) ? gpu.studioShader.Get()
+                : glass->frosted ? gpu.frostedShader.Get() : gpu.liquidShader.Get(), nullptr, 0);
+            if (!DrawLens(glass, context, output, gpu.constantBuffer.Get(), renderLeft, renderTop,
+                          glass->bufferWidth, glass->bufferHeight, sampleBounds)) {
+              RetireInstanceSurface(glass);
+              continue;
+            }
+
+            std::vector<GlassOverlay> discs;
+            {
+              std::lock_guard<std::mutex> lock(glass->discsMutex);
+              discs = glass->discs;
+              discs.insert(discs.end(), glass->panels.begin(), glass->panels.end());
+            }
+            context->PSSetShader(gpu.frostedShader.Get(), nullptr, 0);
+            context->OMSetBlendState(gpu.overlayBlend.Get(), nullptr, 0xffffffff);
+            bool discsDrawn = true;
+            for (const auto& disc : discs) {
+              if (!DrawLens(glass, context, output, gpu.constantBuffer.Get(), renderLeft, renderTop,
+                            glass->bufferWidth, glass->bufferHeight, sampleBounds, &disc)) {
+                discsDrawn = false;
+                break;
+              }
+            }
+            context->OMSetBlendState(nullptr, nullptr, 0xffffffff);
+            if (!discsDrawn) {
+              RetireInstanceSurface(glass);
+              continue;
+            }
+
+            // V7 content layer.
+            {
+              std::unique_lock<std::mutex> contentLock(glass->contentMutex);
+              if (glass->contentEnabled && glass->contentPixelWidth && glass->contentPixelHeight) {
+                if (!glass->contentView || glass->contentRevision != glass->contentUploaded) {
+                  if (!glass->contentView || glass->contentTextureWidth != glass->contentPixelWidth ||
+                      glass->contentTextureHeight != glass->contentPixelHeight) {
+                    glass->contentView.Reset();
+                    glass->contentTexture.Reset();
+                    D3D11_TEXTURE2D_DESC contentDesc{};
+                    contentDesc.Width = glass->contentPixelWidth;
+                    contentDesc.Height = glass->contentPixelHeight;
+                    contentDesc.MipLevels = 0;
+                    contentDesc.ArraySize = 1;
+                    contentDesc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+                    contentDesc.SampleDesc.Count = 1;
+                    contentDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+                    contentDesc.MiscFlags = D3D11_RESOURCE_MISC_GENERATE_MIPS;
+                    if (SUCCEEDED(device->CreateTexture2D(&contentDesc, nullptr, glass->contentTexture.GetAddressOf())) &&
+                        SUCCEEDED(device->CreateShaderResourceView(glass->contentTexture.Get(), nullptr,
+                                                                   glass->contentView.GetAddressOf()))) {
+                      glass->contentTextureWidth = contentDesc.Width;
+                      glass->contentTextureHeight = contentDesc.Height;
+                    } else {
+                      glass->contentView.Reset();
+                      glass->contentTexture.Reset();
+                    }
+                  }
+                  if (glass->contentView) {
+                    context->UpdateSubresource(glass->contentTexture.Get(), 0, nullptr,
+                        glass->contentPixels.data(), glass->contentPixelWidth * 4, 0);
+                    context->GenerateMips(glass->contentView.Get());
+                    glass->contentUploaded = glass->contentRevision;
+                  }
+                }
+                const float contentScale = glass->effectiveDpi.load(std::memory_order_relaxed) / 96.0f;
+                const bool precise = glass->lensPrecise.load();
+                const float contentLeft = (precise ? glass->lensXf.load() : static_cast<float>(glass->lensX.load())) +
+                    glass->contentRect[0] * contentScale - renderLeft;
+                const float contentTop = (precise ? glass->lensYf.load() : static_cast<float>(glass->lensY.load())) +
+                    glass->contentRect[1] * contentScale - renderTop;
+                const float contentWidth = glass->contentRect[2] * contentScale;
+                const float contentHeight = glass->contentRect[3] * contentScale;
+                const float frameOpacity = glass->opacity.load();
+                const float contentAlpha = frameOpacity > .001f
+                    ? (std::min)(1.f, glass->contentOpacity / frameOpacity) : 0.f;
+                contentLock.unlock();
+                if (!glass->contentConstants) {
+                  D3D11_BUFFER_DESC desc = {};
+                  desc.ByteWidth = 16;
+                  desc.Usage = D3D11_USAGE_DYNAMIC;
+                  desc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+                  desc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+                  device->CreateBuffer(&desc, nullptr, glass->contentConstants.GetAddressOf());
+                }
+                D3D11_MAPPED_SUBRESOURCE mapped{};
+                const bool alphaSet = glass->contentConstants && SUCCEEDED(
+                    context->Map(glass->contentConstants.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped));
+                if (alphaSet) {
+                  const float values[4] = {contentAlpha, 0, 0, 0};
+                  std::memcpy(mapped.pData, values, sizeof(values));
+                  context->Unmap(glass->contentConstants.Get(), 0);
+                }
+                if (alphaSet && contentAlpha > 0 && glass->contentView &&
+                    contentWidth >= 1 && contentHeight >= 1) {
+                  const D3D11_VIEWPORT contentViewport = {contentLeft, contentTop, contentWidth, contentHeight, 0, 1};
+                  const D3D11_RECT contentScissor = {0, 0, glass->bufferWidth, glass->bufferHeight};
+                  context->RSSetViewports(1, &contentViewport);
+                  context->RSSetScissorRects(1, &contentScissor);
+                  context->OMSetBlendState(gpu.overlayBlend.Get(), nullptr, 0xffffffff);
+                  context->PSSetShader(gpu.contentShader.Get(), nullptr, 0);
+                  context->PSSetConstantBuffers(1, 1, glass->contentConstants.GetAddressOf());
+                  context->PSSetShaderResources(0, 1, glass->contentView.GetAddressOf());
+                  context->Draw(3, 0);
+                  ID3D11ShaderResourceView* none = nullptr;
+                  context->PSSetShaderResources(0, 1, &none);
+                  context->OMSetBlendState(nullptr, nullptr, 0xffffffff);
+                  context->RSSetViewports(1, &viewport);
+                }
+              } else if (glass->contentView) {
+                glass->contentView.Reset();
+                glass->contentTexture.Reset();
+              }
+            }
+
+            const RECT feedBounds = {renderLeft, renderTop,
+                                     renderLeft + glass->bufferWidth, renderTop + glass->bufferHeight};
+            context->OMSetRenderTargets(0, nullptr, nullptr);
+            context->CopyResource(frameCanvas->feedTexture.Get(), frameCanvas->backbuffer.Get());
+            if (!replacingCanvas)
+              g_glassCaptureRegistry.PublishSurface(frameCanvas->window, feedBounds, frameCanvas->feedView.Get());
+            if (glass->outputSampleRequested.exchange(false)) {
+              const int sampleX = (std::max)(0, (std::min)(glass->bufferWidth - 1,
+                  glass->lensX.load() - renderLeft + glass->lensWidth.load() / 2));
+              const int sampleY = (std::max)(0, (std::min)(glass->bufferHeight - 1,
+                  glass->lensY.load() - renderTop + glass->lensHeight.load() / 2));
+              glass->outputSampleColor = SampleTexturePixel(
+                  device, context, frameCanvas->backbuffer.Get(), sampleX, sampleY);
+              ++glass->outputSamples;
+            }
+
+            const HRESULT presented = frameCanvas->swapChain->Present(0, 0);
+            glass->lastError = presented;
+            if (FAILED(presented)) {
+              RetireInstanceSurface(glass);
+              continue;
+            }
+
+            const float opacity = glass->opacity.load();
+            const POINT visualOrigin{renderLeft - nextCanvas.left, renderTop - nextCanvas.top};
+            if (replacingCanvas || visualOrigin.x != glass->presentedOrigin.x ||
+                visualOrigin.y != glass->presentedOrigin.y || glass->presentedFrames == 0 ||
+                opacity != glass->presentedOpacity) {
+              frameCanvas->visual->SetOffsetX(static_cast<float>(visualOrigin.x));
+              frameCanvas->visual->SetOffsetY(static_cast<float>(visualOrigin.y));
+              frameCanvas->opacityEffect->SetOpacity(opacity);
+              frameCanvas->visual->SetEffect(opacity < 1.f ? frameCanvas->opacityEffect.Get() : nullptr);
+              anyNeedGpuCommit = true;
+              glass->presentedOrigin = visualOrigin;
+              glass->presentedOpacity = opacity;
+            }
+            ++glass->presentedFrames;
+            frameCanvas->fixedOrigin = glass->keepCanvasOrigin;
+            glass->interactionDirty = false;
+            glass->renderedRevision = revision;
+            glass->renderedBackdropRevision = nextBackdropRevision;
+            glass->frameReady = scenePresentable;
+            context->ClearState();
+            contextLock.unlock();
+
+            if (replacingCanvas) {
+              handoffs.push_back({glass, feedBounds, frameCanvas->feedView.Get(), nextCanvas});
+            } else {
+              if (!glass->stop && glass->frameReady && IsWindowVisible(glass->owner) &&
+                  !IsIconic(glass->owner) && !GetPropW(glass->owner, lume::window_ids::LayerSuppressedProp)) {
+                lume::platform::windows::desktop_peek::SyncFromOwner(glass->surface, glass->owner);
+                const HWND anchor = SurfaceInsertAfter(glass->owner, glass->surface);
+                if (!IsWindowVisible(glass->surface) || GetWindow(anchor, GW_HWNDNEXT) != glass->surface) {
+                  SetWindowPos(glass->surface, anchor, 0, 0, 0, 0,
+                               SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW | SWP_NOOWNERZORDER);
+                }
+              } else if (IsWindowVisible(glass->surface)) {
+                ++glass->surfaceHides;
+                ShowWindow(glass->surface, SW_HIDE);
+              }
+            }
+
+            if (++glass->frames == 120) {
+              char stage[128]{};
+              std::snprintf(stage, sizeof(stage), "Frames=120 Sources=%u Ready=%u DesktopIcons=%u/%u",
+                  glass->sources.load(), glass->readySources.load(),
+                  glass->desktopIconReady.load(), glass->desktopIconSources.load());
+              LogNative(stage);
+            }
+            if (frameTiming) {
+              const auto absolute = [](std::chrono::steady_clock::time_point at) {
+                return std::chrono::duration<double, std::milli>(at.time_since_epoch()).count();
+              };
+              char line[128]{};
+              bool content = false;
+              unsigned contentRev = 0;
+              {
+                std::lock_guard<std::mutex> lock(glass->contentMutex);
+                content = glass->contentEnabled;
+                contentRev = glass->contentRevision;
+              }
+              std::snprintf(line, sizeof(line), "T t=%.2f read=%.2f lens=%dx%d at=%d,%d content=%d rev=%u opacity=%.2f",
+                  absolute(std::chrono::steady_clock::now()), absolute(lensRead),
+                  glass->lensWidth.load(), glass->lensHeight.load(),
+                  glass->lensX.load(), glass->lensY.load(), content ? 1 : 0, contentRev, opacity);
+              LogNative(line);
+            }
+            NotifyStatus(glass);
+          }
+
+          if (anyNeedGpuCommit) {
+            gpu.composition->Commit();
+          }
+          if (!handoffs.empty()) {
+            lume::material::DispatchQueued(lume::window_ids::GlassRestackMessage);
+            gpu.composition->WaitForCommitCompletion();
+            for (const auto& h : handoffs) {
+              GlassInstance* glass = h.glass;
+              if (glass->stop || !IsWindowVisible(glass->owner) || IsIconic(glass->owner) ||
+                  GetPropW(glass->owner, lume::window_ids::LayerSuppressedProp) || !glass->standbyCanvas)
+                continue;
+              GlassCanvas* frameCanvas = glass->standbyCanvas.get();
+              const HWND anchor = SurfaceInsertAfter(glass->owner, glass->activeCanvas->window);
+              lume::platform::windows::desktop_peek::SyncFromOwner(frameCanvas->window, glass->owner);
+              constexpr UINT flags = SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOOWNERZORDER;
+              SetWindowPos(frameCanvas->window, anchor, 0, 0, 0, 0, flags);
+              auto batch = BeginDeferWindowPos(2);
+              if (batch) batch = DeferWindowPos(batch, glass->activeCanvas->window, nullptr, 0, 0, 0, 0,
+                  flags | SWP_HIDEWINDOW | SWP_NOZORDER);
+              if (batch) batch = DeferWindowPos(batch, frameCanvas->window, anchor, 0, 0, 0, 0,
+                  flags | SWP_SHOWWINDOW);
+              frameCanvas->Register(glass->owner);
+              g_glassCaptureRegistry.PublishSurface(frameCanvas->window, h.feedBounds, h.feedView);
+              if (batch && EndDeferWindowPos(batch)) {
+                bool aboveOwner = false;
+                for (HWND next = GetWindow(frameCanvas->window, GW_HWNDNEXT); next; next = GetWindow(next, GW_HWNDNEXT)) {
+                  if (next == glass->owner) { aboveOwner = true; break; }
+                }
+                if (aboveOwner) {
+                  lume::platform::windows::material_diagnostics::Write("HandoffAboveOwner", S_OK);
+                  SetWindowPos(frameCanvas->window, anchor, 0, 0, 0, 0, flags);
+                }
+                glass->activeCanvas->Unregister();
+                glass->surface = frameCanvas->window;
+                glass->activeCanvas.swap(glass->standbyCanvas);
+                glass->surfaceCanvas = h.nextCanvas;
+              }
+            }
+          }
+
+          GlobalBackdrop().Prune();
+          g_glassCaptureRegistry.Prune();
+          g_sharedBackdropPixels.store(GlobalBackdrop().TotalSharedPixels(), std::memory_order_relaxed);
+        }
+      }
+
+      if (gpu.initialized && anyAnimating) {
+        const HRESULT vblankResult = gpu.presentationOutput ? gpu.presentationOutput->WaitForVBlank() : E_PENDING;
+        if (SUCCEEDED(vblankResult)) {
+          gpu.vblankAt = std::chrono::steady_clock::now();
+          LARGE_INTEGER at{};
+          QueryPerformanceCounter(&at);
+          gpu.vblankQpc = at.QuadPart;
+        } else {
+          if (gpu.presentationOutput) {
+            LogNative("DisplayVBlankFailed", vblankResult);
+            gpu.presentationOutput.Reset();
+            gpu.presentationFactory.Reset();
+            gpu.displayTiming.WaitFailed(GetTickCount64());
+          }
+          gpu.vblankQpc = 0;
+          Sleep(16);
+        }
+      } else {
+        const HANDLE wakeHandle = wake_->Handle();
+        MsgWaitForMultipleObjectsEx(1, &wakeHandle,
+            windowEvents.Available() ? 250 : kIdleWakeFallbackMs,
+            QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+        for (const auto& sp : active) {
+          sp->interactionTime = std::chrono::steady_clock::now() - std::chrono::milliseconds(8);
+        }
+      }
+    }
+  }
+
+  std::mutex queueMutex_;
+  bool running_ = false;
+  std::thread thread_;
+  std::shared_ptr<lume_glass::WakeSignal> wake_ = std::make_shared<lume_glass::WakeSignal>();
+  std::vector<std::shared_ptr<GlassInstance>> pendingAttach_;
+  std::vector<std::shared_ptr<GlassInstance>> pendingDetach_;
+};
+
+GlassScheduler& Scheduler() {
+  static auto* scheduler = new GlassScheduler;
+  return *scheduler;
+}
+
+std::shared_ptr<lume_glass::WakeSignal> SchedulerWake() {
+  return Scheduler().Wake();
+}
+
+bool Valid(const LumeMaterialParameters* p) {
+  return p && (p->size == LumeMaterialParametersV1Size || p->size == LumeMaterialParametersV2Size ||
+               p->size == LumeMaterialParametersV3Size || p->size == LumeMaterialParametersV4Size ||
+               p->size == LumeMaterialParametersV5Size || p->size == LumeMaterialParametersV6Size ||
+               p->size == ((LumeMaterialParametersV6Size + 7) & ~7u) ||
+               p->size == LumeMaterialParametersV7Size || p->size == LumeMaterialParametersV8Size ||
+               p->size == LumeMaterialParametersV9Size || p->size == sizeof(*p))
+      && p->owner && IsWindow(p->owner) && p->opticalProfile <= 6 && p->panelCount <= 8
+      && (p->size == LumeMaterialParametersV1Size || (std::isfinite(p->cornerRadius) && p->cornerRadius >= 0))
+      && (p->size < LumeMaterialParametersV3Size || !p->sceneAnchor || IsWindow(p->sceneAnchor))
+      && (p->size < LumeMaterialParametersV4Size || p->bottomInset <= 4096)
+      && (p->size < LumeMaterialParametersV5Size || (std::isfinite(p->innerRadius) && p->innerRadius >= 0 && p->innerRadius <= 4096))
+      && (p->size < LumeMaterialParametersV6Size || !p->opacityEnabled || (std::isfinite(p->opacity) && p->opacity >= 0 && p->opacity <= 1))
+      && (p->size < LumeMaterialParametersV7Size || !p->lensOverride || (std::isfinite(p->lensX) && std::isfinite(p->lensY) &&
+          std::isfinite(p->lensWidth) && std::isfinite(p->lensHeight) && p->lensWidth >= 1 && p->lensHeight >= 1 &&
+          p->lensWidth <= 32768 && p->lensHeight <= 32768))
+      && (p->size < LumeMaterialParametersV7Size || !p->contentEnabled || (p->contentPixels && p->contentPixelWidth > 0 && p->contentPixelHeight > 0 &&
+          p->contentPixelWidth <= 8192 && p->contentPixelHeight <= 8192 && std::isfinite(p->contentX) && std::isfinite(p->contentY) &&
+          std::isfinite(p->contentWidth) && std::isfinite(p->contentHeight) && p->contentWidth >= 0 && p->contentHeight >= 0))
+      && (p->size < LumeMaterialParametersV7Size || !p->timelineCount || (p->timeline && p->timelineCount <= 8192 &&
+          std::isfinite(p->timelineStepMs) && p->timelineStepMs >= .5f && p->timelineStepMs <= 100))
+      && (p->size < LumeMaterialParametersV8Size || (std::isfinite(p->islandShape) && p->islandShape >= 0 && p->islandShape <= 1))
+      && (p->size < sizeof(*p) || p->backdropPreference <= LumeMaterialBackdropPopupDwm);
+}
+
+void AnchorStage(GlassInstance& g) {
+  struct RestoreDpiAwareness {
+    DPI_AWARENESS_CONTEXT prev = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    ~RestoreDpiAwareness() { if (prev) SetThreadDpiAwarenessContext(prev); }
+  } dpiGuard;
+  POINT origin{0, 0};
+  ClientToScreen(g.owner, &origin);
+  const UINT ownerDpi = EffectiveOwnerDpi(g.owner);
+  g.effectiveDpi.store(ownerDpi, std::memory_order_relaxed);
+  const float scale = ownerDpi / 96.0f;
+  float left = 1e9f, top = 1e9f, right = -1e9f, bottom = -1e9f;
+  for (const auto& k : g.timeline) {
+    left = (std::min)(left, k.lensX);
+    top = (std::min)(top, k.lensY);
+    right = (std::max)(right, k.lensX + k.lensWidth);
+    bottom = (std::max)(bottom, k.lensY + k.lensHeight);
+  }
+  g.anchor = origin;
+  g.anchorStage = {origin.x + static_cast<LONG>(std::floor(left * scale)),
+                   origin.y + static_cast<LONG>(std::floor(top * scale)),
+                   origin.x + static_cast<LONG>(std::ceil(right * scale)),
+                   origin.y + static_cast<LONG>(std::ceil(bottom * scale))};
+}
+
+void Configure(GlassInstance& g, const LumeMaterialParameters& p) {
+  const bool timed = p.size >= LumeMaterialParametersV7Size && p.timelineCount > 0;
+  const bool v8 = p.size >= LumeMaterialParametersV8Size;
+  g.studio = p.frosted == 0 || p.frosted == 3;
+  g.studioScope = p.size >= LumeMaterialParametersV9Size ? p.studioScope : 0u;
+  g.backdropPreference = p.size == sizeof(p) ? p.backdropPreference : LumeMaterialBackdropAuto;
+  g.frosted = p.frosted == 1 || p.frosted == 2;
+  g.panelSurface = p.frosted == 2;
+  g.opticalProfile = p.opticalProfile;
+  g.lightForeground = p.lightForeground != 0;
+  if (!timed) g.cornerRadius = p.size == LumeMaterialParametersV1Size ? 0 : p.cornerRadius;
+  g.sceneAnchor = p.size >= LumeMaterialParametersV3Size ? p.sceneAnchor : nullptr;
+  g.bottomInset = p.size >= LumeMaterialParametersV4Size ? static_cast<int>(p.bottomInset) : 0;
+  g.innerRadius = p.size >= LumeMaterialParametersV5Size ? static_cast<float>(p.innerRadius) : 0;
+  if (!timed) g.opacity = p.size >= LumeMaterialParametersV6Size && p.opacityEnabled ? p.opacity : 1.f;
+  if (!timed) g.islandShape = v8 ? p.islandShape : 1.f;
+  {
+    std::lock_guard<std::mutex> lock(g.contentMutex);
+    const bool v7 = p.size >= LumeMaterialParametersV7Size;
+    g.lensOverride = v7 && p.lensOverride != 0;
+    if (g.lensOverride && !timed) {
+      g.lensRect[0] = p.lensX;
+      g.lensRect[1] = p.lensY;
+      g.lensRect[2] = p.lensWidth;
+      g.lensRect[3] = p.lensHeight;
+    }
+    g.contentEnabled = v7 && p.contentEnabled != 0;
+    if (!timed) g.contentOpacity = 1;
+    if (g.contentEnabled) {
+      if (!timed) {
+        g.contentRect[0] = p.contentX;
+        g.contentRect[1] = p.contentY;
+        g.contentRect[2] = p.contentWidth;
+        g.contentRect[3] = p.contentHeight;
+      }
+      if (p.contentGeneration != g.contentGeneration || p.contentPixelWidth != g.contentPixelWidth ||
+          p.contentPixelHeight != g.contentPixelHeight) {
+        g.contentPixels.assign(p.contentPixels,
+                               p.contentPixels + static_cast<size_t>(p.contentPixelWidth) * p.contentPixelHeight);
+        g.contentPixelWidth = p.contentPixelWidth;
+        g.contentPixelHeight = p.contentPixelHeight;
+        g.contentGeneration = p.contentGeneration;
+        ++g.contentRevision;
+      }
+    }
+    if (v7 && p.timelineCount) {
+      if (p.timelineStart != g.timelineStart || p.timelineCount != g.timeline.size()) {
+        g.timeline.assign(p.timeline, p.timeline + p.timelineCount);
+        if (v8 && p.islandShapeTimeline)
+          g.islandShapeTimeline.assign(p.islandShapeTimeline, p.islandShapeTimeline + p.timelineCount);
+        else
+          g.islandShapeTimeline.assign(p.timelineCount, v8 ? p.islandShape : 1.f);
+        for (auto& frame : g.timeline) frame.panelCount = (std::min)(frame.panelCount, 8u);
+        g.timelineStep = p.timelineStepMs;
+        g.timelineStart = p.timelineStart;
+        if (p.lensOverride == 2) AnchorStage(g);
+        const auto& first = g.timeline.front();
+        g.lensRect[0] = first.lensX;
+        g.lensRect[1] = first.lensY;
+        g.lensRect[2] = first.lensWidth;
+        g.lensRect[3] = first.lensHeight;
+        g.contentRect[0] = first.contentX;
+        g.contentRect[1] = first.contentY;
+        g.contentRect[2] = first.contentWidth;
+        g.contentRect[3] = first.contentHeight;
+        g.opacity = first.opacity;
+        g.contentOpacity = first.contentOpacity;
+        g.cornerRadius = first.cornerRadius;
+        g.islandShape = g.islandShapeTimeline.front();
+        std::lock_guard<std::mutex> panelsLock(g.discsMutex);
+        g.panels.clear();
+        for (uint32_t i = 0; i < first.panelCount; ++i) {
+          const auto& r = first.panels[i];
+          g.panels.push_back({r.x, r.y, r.width, r.height, r.radius});
+        }
+      }
+    } else {
+      g.timeline.clear();
+      g.islandShapeTimeline.clear();
+      g.timelineStart = 0;
+    }
+    g.anchored = v7 && p.lensOverride == 2 && !g.timeline.empty();
+  }
+  {
+    std::lock_guard<std::mutex> lock(g.interactionMutex);
+    g.interactionInput.pressed = p.pressed != 0;
+    g.interactionInput.reducedMotion = p.reducedMotion != 0;
+    g.interactionInput.x = p.contactX;
+    g.interactionInput.y = p.contactY;
+  }
+  if (!timed) {
+    std::lock_guard<std::mutex> lock(g.discsMutex);
+    g.panels.clear();
+    for (uint32_t i = 0; i < p.panelCount; ++i) {
+      const auto& r = p.panels[i];
+      g.panels.push_back({r.x, r.y, r.width, r.height, r.radius});
+    }
+  }
+  ++g.revision;
+  SchedulerWake()->Notify();
+}
+}  // namespace
 
 extern "C" __declspec(dllexport) LumeMaterialHandle __cdecl LumeMaterialAttach(const LumeMaterialParameters* p) {
   try {
-    if(!Valid(p))return 0;
+    if (!Valid(p)) return 0;
     std::lock_guard<std::mutex> lock(g_mutex);
-    if(GetPropW(p->owner,lume::window_ids::GlassOwnerProp) || !RegisterSurfaceClass())return 0;
-    auto g=std::make_unique<GlassInstance>();if(!g->workerExited)return 0;
-    const auto slot=WorkerRetirement().Reserve(nullptr);
-    if(slot==lume_glass::CaptureRetirementQueue::Invalid){LogNative("MaterialWorkerRetirementLimit",HRESULT_FROM_WIN32(ERROR_BUSY));return 0;}
-    struct Reservation {unsigned slot;bool transferred=false;~Reservation(){if(!transferred)WorkerRetirement().Abandon(slot);}} reservation{slot};
-    g->retirementSlot=slot;
-    g->owner=p->owner;Configure(*g,*p);RefreshLiveLens(g.get());
-    const auto id=g_nextId++;
-    // Allocate the map entry before starting a worker, so a failed allocation cannot destroy a joinable thread.
-    auto inserted=g_glasses.emplace(id,std::move(g));auto* raw=inserted.first->second.get();
-    SetPropW(raw->owner,lume::window_ids::GlassOwnerProp,reinterpret_cast<HANDLE>(raw));
-    try {raw->worker=std::thread(Run,raw);}catch(...){RemovePropW(raw->owner,lume::window_ids::GlassOwnerProp);g_glasses.erase(id);throw;}
-    reservation.transferred=true;
+    if (GetPropW(p->owner, lume::window_ids::GlassOwnerProp) || !RegisterSurfaceClass()) return 0;
+    auto g = std::make_shared<GlassInstance>();
+    g->owner = p->owner;
+    g->effectiveDpi.store(EffectiveOwnerDpi(g->owner), std::memory_order_relaxed);
+    Configure(*g, *p);
+    RefreshLiveLens(g.get());
+    const auto id = g_nextId++;
+    g_glasses.emplace(id, g);
+    SetPropW(g->owner, lume::window_ids::GlassOwnerProp, reinterpret_cast<HANDLE>(g.get()));
+    try {
+      Scheduler().EnqueueAttach(g);
+    } catch (...) {
+      RemovePropW(g->owner, lume::window_ids::GlassOwnerProp);
+      g_glasses.erase(id);
+      throw;
+    }
     return id;
-  }catch(...){return 0;}
+  } catch (...) { return 0; }
 }
-extern "C" __declspec(dllexport) int __cdecl LumeMaterialUpdate(LumeMaterialHandle id,const LumeMaterialParameters* p) {
-  try {if(!Valid(p))return 0;std::lock_guard<std::mutex> lock(g_mutex);auto i=g_glasses.find(static_cast<uint32_t>(id));
-    if(i==g_glasses.end()||i->second->owner!=p->owner)return 0;Configure(*i->second,*p);return 1;
-  }catch(...){return 0;}
-}
-extern "C" __declspec(dllexport) void __cdecl LumeMaterialDetach(LumeMaterialHandle id) {
-  std::unique_ptr<GlassInstance> g;
-  {std::lock_guard<std::mutex> lock(g_mutex);auto i=g_glasses.find(static_cast<uint32_t>(id));if(i==g_glasses.end())return;g=std::move(i->second);g_glasses.erase(i);}
-  g->stop=true;g->wake->Notify();
-  if(GetPropW(g->owner,lume::window_ids::GlassOwnerProp)==reinterpret_cast<HANDLE>(g.get()))
-    RemovePropW(g->owner,lume::window_ids::GlassOwnerProp);
-  if(const auto surface=g->surface.load()){
-    ShowWindowAsync(surface,SW_HIDE);PostMessageW(surface,WM_NULL,0,0);
-  }
-  // Reserve before Attach, so even a permanently blocked driver admits at
-  // most Capacity workers. Detach only transfers ownership; it never falls
-  // back to an unbounded UI join. The DLL is pinned before workers start.
-  const auto slot=g->retirementSlot;
-  WorkerRetirement().Retire(slot,g.release(),&DestroyRetiredWorker);
-}
-extern "C" __declspec(dllexport) int __cdecl LumeMaterialInspect(LumeMaterialHandle id,LumeMaterialStatus* s) {
-  if(!s||s->size!=sizeof(*s))return 0;
-  std::lock_guard<std::mutex> lock(g_mutex);auto i=g_glasses.find(static_cast<uint32_t>(id));if(i==g_glasses.end())return 0;
-  const auto& g=*i->second;s->initialized=g.initialized;s->frameReady=g.frameReady;s->failed=g.failed;s->frames=g.frames;
-  s->lastError=g.lastError;s->sources=g.sources;s->readySources=g.readySources;s->scenePixels=g.scenePixels;s->surfacePixels=g.surfacePixels;return 1;
-}
-extern "C" __declspec(dllexport) int __cdecl LumeMaterialStatistics(LumeMaterialStatisticsData* s) {
-  if(!s||s->size!=sizeof(*s))return 0;
-  std::lock_guard<std::mutex> lock(g_mutex);s->users=static_cast<uint32_t>(g_glasses.size());
-  s->devices=g_glassCaptureRegistry.DeviceCount();s->captures=g_glassCaptureRegistry.CaptureCount();return 1;
-}
-extern "C" __declspec(dllexport) int __cdecl LumeMaterialSetStudioSettings(uint32_t scope,const LumeStudioSettings* s) {
+
+extern "C" __declspec(dllexport) int __cdecl LumeMaterialUpdate(LumeMaterialHandle id, const LumeMaterialParameters* p) {
   try {
-    if(s&&s->size!=sizeof(*s))return 0;
-    {std::lock_guard<std::mutex> lock(g_studioMutex);
-     if(!s){if(!g_studioSettings.erase(scope))return 1;}
-     else{
-       const auto next=lume_studio_shape::Sanitized(*s);auto& current=g_studioSettings[scope];
-       if(std::memcmp(&current,&next,sizeof(next))==0)return 1;
-       current=next;
-     }}
+    if (!Valid(p)) return 0;
     std::lock_guard<std::mutex> lock(g_mutex);
-    for(auto& entry:g_glasses)if(entry.second->studioScope==scope){++entry.second->revision;entry.second->wake->Notify();}
+    auto i = g_glasses.find(static_cast<uint32_t>(id));
+    if (i == g_glasses.end() || i->second->owner != p->owner) return 0;
+    Configure(*i->second, *p);
     return 1;
-  }catch(...){return 0;}
+  } catch (...) { return 0; }
+}
+
+extern "C" __declspec(dllexport) void __cdecl LumeMaterialDetach(LumeMaterialHandle id) {
+  std::shared_ptr<GlassInstance> g;
+  {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    auto i = g_glasses.find(static_cast<uint32_t>(id));
+    if (i == g_glasses.end()) return;
+    g = std::move(i->second);
+    g_glasses.erase(i);
+  }
+  g->stop = true;
+  if (GetPropW(g->owner, lume::window_ids::GlassOwnerProp) == reinterpret_cast<HANDLE>(g.get()))
+    RemovePropW(g->owner, lume::window_ids::GlassOwnerProp);
+  if (const auto surface = g->surface.load()) {
+    ShowWindowAsync(surface, SW_HIDE);
+    PostMessageW(surface, WM_NULL, 0, 0);
+  }
+  Scheduler().EnqueueDetach(std::move(g));
+}
+
+extern "C" __declspec(dllexport) int __cdecl LumeMaterialInspect(LumeMaterialHandle id, LumeMaterialStatus* s) {
+  if (!s || s->size != sizeof(*s)) return 0;
+  std::lock_guard<std::mutex> lock(g_mutex);
+  auto i = g_glasses.find(static_cast<uint32_t>(id));
+  if (i == g_glasses.end()) return 0;
+  const auto& g = *i->second;
+  s->initialized = g.initialized;
+  s->frameReady = g.frameReady;
+  s->failed = g.failed;
+  s->frames = g.frames;
+  s->lastError = g.lastError;
+  s->sources = g.sources;
+  s->readySources = g.readySources;
+  s->scenePixels = g.scenePixels;
+  s->surfacePixels = g.surfacePixels;
+  return 1;
+}
+
+extern "C" __declspec(dllexport) int __cdecl LumeMaterialStatistics(LumeMaterialStatisticsData* s) {
+  if (!s || (s->size != LumeMaterialStatisticsV1Size && s->size != sizeof(*s))) return 0;
+  std::lock_guard<std::mutex> lock(g_mutex);
+  s->users = static_cast<uint32_t>(g_glasses.size());
+  s->devices = g_glassCaptureRegistry.DeviceCount();
+  s->captures = g_glassCaptureRegistry.CaptureCount();
+  if (s->size == sizeof(*s)) {
+    s->renderThreads = g_renderThreads.load(std::memory_order_relaxed);
+    s->sharedBackdropPixels = g_sharedBackdropPixels.load(std::memory_order_relaxed);
+    uint32_t perScene = 0;
+    uint32_t dwmUsers = 0;
+    for (const auto& entry : g_glasses) {
+      perScene += entry.second->instanceScenePixels.load(std::memory_order_relaxed);
+      if (entry.second->usingDwmPopup.load(std::memory_order_relaxed)) ++dwmUsers;
+    }
+    s->perScenePixels = perScene;
+    s->dwmAcrylicUsers = dwmUsers;
+  }
+  return 1;
+}
+
+extern "C" __declspec(dllexport) int __cdecl LumeMaterialSetStudioSettings(uint32_t scope, const LumeStudioSettings* s) {
+  try {
+    if (s && s->size != sizeof(*s)) return 0;
+    {
+      std::lock_guard<std::mutex> lock(g_studioMutex);
+      if (!s) {
+        if (!g_studioSettings.erase(scope)) return 1;
+      } else {
+        const auto next = lume_studio_shape::Sanitized(*s);
+        auto& current = g_studioSettings[scope];
+        if (std::memcmp(&current, &next, sizeof(next)) == 0) return 1;
+        current = next;
+      }
+    }
+    std::lock_guard<std::mutex> lock(g_mutex);
+    for (auto& entry : g_glasses) {
+      if (entry.second->studioScope == scope) {
+        ++entry.second->revision;
+      }
+    }
+    SchedulerWake()->Notify();
+    return 1;
+  } catch (...) { return 0; }
+}
+
+extern "C" __declspec(dllexport) int __cdecl LumeMaterialSetWallpaper(
+    uint64_t displayId, const RECT* bounds, const uint32_t* pixels,
+    uint32_t width, uint32_t height, uint32_t canvasWidth,
+    uint32_t canvasHeight, uint32_t generation) {
+  try {
+    GlobalBackdrop().SetWallpaper(displayId, bounds, pixels, width, height,
+                                  canvasWidth, canvasHeight, generation);
+    std::lock_guard<std::mutex> lock(g_mutex);
+    for (auto& entry : g_glasses) {
+      ++entry.second->revision;
+    }
+    SchedulerWake()->Notify();
+    return 1;
+  } catch (...) { return 0; }
 }
