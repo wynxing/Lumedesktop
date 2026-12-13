@@ -322,6 +322,7 @@ struct UpdatePresenter::Impl : std::enable_shared_from_this<Impl> {
         if (!window || stopped || closing || attached) return;
         LumeMaterialParameters p{}; p.size = sizeof(p); p.owner = window;
         p.frosted = 2; p.opticalProfile = 1; p.lightForeground = 1; p.cornerRadius = 8.f;
+        p.backdropPreference = LumeMaterialBackdropPopupDwm;
         BOOL animation = TRUE; SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &animation, 0);
         p.reducedMotion = !animation;
         attached = material.Attach(p);

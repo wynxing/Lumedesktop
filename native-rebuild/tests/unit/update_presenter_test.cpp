@@ -400,7 +400,8 @@ void Visual(HINSTANCE instance, const std::string& output) {
     }
     Check(changed > before.size() / 8, "real glass pixels respond to the test backdrop, not a static fill");
     LumeMaterialStatisticsData status{}; status.size = sizeof(status);
-    Check(stats(&status) && status.users == 1 && status.devices > 0 && status.captures > 0, "real material owns capture/device resources");
+    Check(stats(&status) && status.users == 1 && status.dwmAcrylicUsers == 1 && status.captures == 0,
+          "floating update popup uses zero-WGC DWM Acrylic backdrop");
     std::cout << "real glass changed pixels: " << changed << '/' << before.size() << '\n';
     std::cout << "real optical pixels: " << opticalPixels << '/' << sampled << '\n';
     presenter.SetLanguage(true); Pump(80); Capture(presenter.Handle(), output + "/glass-english.bmp");
