@@ -910,8 +910,10 @@ class GlassScheduler {
 
   void EnqueueDetach(std::shared_ptr<GlassInstance> instance) {
     std::lock_guard<std::mutex> lock(queueMutex_);
-    pendingDetach_.push_back(std::move(instance));
-    wake_->Notify();
+    if (running_) {
+      pendingDetach_.push_back(std::move(instance));
+      wake_->Notify();
+    }
   }
 
  private:
@@ -1268,7 +1270,6 @@ class GlassScheduler {
       DrainQueues(active);
 
       if (active.empty()) {
-        for (auto& g : active) RetireInstanceSurface(g.get());
         gpu.Reset();
         bool shouldExit = false;
         {
@@ -1295,22 +1296,46 @@ class GlassScheduler {
       HWND timingReferenceOwner = nullptr;
       uint64_t maxDisplayGen = g_globalDisplayGeneration.load();
 
-      for (const auto& sp : active) {
-        GlassInstance* g = sp.get();
+      std::vector<GlassInstance*> destroyedOwners;
+      for (auto it = active.begin(); it != active.end();) {
+        GlassInstance* g = it->get();
         if (g->stop || !IsWindow(g->owner)) {
+          const bool ownerGone = !IsWindow(g->owner);
           g->stop = true;
           RetireInstanceSurface(g);
+          {
+            std::lock_guard<std::mutex> contentLock(g->contentMutex);
+            g->contentPixels.clear();
+            g->contentPixels.shrink_to_fit();
+            g->timeline.clear();
+            g->islandShapeTimeline.clear();
+          }
+          if (ownerGone) destroyedOwners.push_back(g);
+          it = active.erase(it);
           continue;
         }
         if (WantsDwmPopup(g)) {
           StepDwmPopup(g);
+          ++it;
           continue;
         }
         g->usingDwmPopup = false;
         needD3D = true;
         maxDisplayGen = (std::max)(maxDisplayGen, g->displayGeneration.load());
         if (!timingReferenceOwner && IsWindowVisible(g->owner)) timingReferenceOwner = g->owner;
+        ++it;
       }
+      if (!destroyedOwners.empty()) {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        for (auto it = g_glasses.begin(); it != g_glasses.end();) {
+          if (std::find(destroyedOwners.begin(), destroyedOwners.end(), it->second.get()) != destroyedOwners.end()) {
+            it = g_glasses.erase(it);
+          } else {
+            ++it;
+          }
+        }
+      }
+      if (active.empty()) continue;
       if (!timingReferenceOwner) {
         for (const auto& sp : active) {
           if (!sp->stop && !WantsDwmPopup(sp.get()) && IsWindow(sp->owner)) {
@@ -1704,7 +1729,8 @@ class GlassScheduler {
             const float dpi = glass->effectiveDpi.load(std::memory_order_relaxed) / 96.0f;
             const float materialZoom = (std::max)(1.0f, (std::min)(glass->lensWidth / (340.0f * dpi),
                                                                    glass->lensHeight / (360.0f * dpi)));
-            const int captureMargin = (std::max)(static_cast<int>(std::ceil(32.0f * dpi * materialZoom)) + 1,
+            const int blurMargin = static_cast<int>(std::ceil(32.0f * dpi * materialZoom)) + 1;
+            const int captureMargin = (std::max)(blurMargin,
                 HasWideSurface(glass) ? surfaceExtent + 2 : 0);
             RECT region = {glass->lensX.load() - captureMargin, glass->lensY.load() - captureMargin,
                            glass->lensX.load() + glass->lensWidth.load() + captureMargin,
@@ -1740,8 +1766,13 @@ class GlassScheduler {
             if (IntersectRect(&monitorRegion, &region, &sampleBounds)) {
               const HWND anchor = glass->sceneAnchor.load(std::memory_order_relaxed);
               const HWND effectiveOwner = anchor && IsWindow(anchor) ? anchor : glass->owner;
+              RECT probeBounds = {glass->lensX.load() - blurMargin, glass->lensY.load() - blurMargin,
+                                  glass->lensX.load() + glass->lensWidth.load() + blurMargin,
+                                  glass->lensY.load() + glass->lensHeight.load() + blurMargin};
+              RECT probeRegion{};
+              IntersectRect(&probeRegion, &probeBounds, &sampleBounds);
               const auto probe = lume_glass::SharedDesktopBackdrop::ProbeDesktopOnly(
-                  effectiveOwner, glass->surface, monitorRegion);
+                  effectiveOwner, glass->surface, probeRegion);
               const bool preferShared = probe.desktopOnly &&
                   glass->backdropPreference.load(std::memory_order_relaxed) != LumeMaterialBackdropPopupDwm;
 
